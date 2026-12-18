@@ -298,6 +298,18 @@ class CoordinatorOrchestrator:
         self._ensure_gitignore()
         self._preflight_git_check()
 
+        socket = os.getenv("ARBOR_JTR_SOCKET")
+        if bool(socket) != bool(self.config.jtr_guardrails):
+            raise RuntimeError("JTR guardrails require both config and private judge socket")
+        if socket:
+            from .jtr import TRUNK, git
+
+            if (self.config.resume or self.config.plugin or self.config.search.enabled
+                    or not self.config.skills_enabled or self.config.trunk_branch not in (None, TRUNK)):
+                raise RuntimeError("Strict JTR requires a fresh, skills-enabled run without plugins/search")
+            git(Path(self.config.cwd), "branch", TRUNK, "HEAD")
+            self.config.trunk_branch = TRUNK
+
         # Checkout working trunk branch if specified (keeps main clean)
         if self.config.trunk_branch:
             try:
@@ -319,6 +331,11 @@ class CoordinatorOrchestrator:
 
         # ── Prefill eval_contract from plugin ────────────────────────────
         self._apply_eval_contract()
+        if socket:
+            from .jtr import Campaign
+
+            self.tree.guard = Campaign(self.tree, self.config, socket)
+            await self.tree.guard.initialize()
         await self._assess_contamination()
 
         # Create the single persistent agent
@@ -379,6 +396,9 @@ class CoordinatorOrchestrator:
         else:
             result = await agent.run(prompt)
 
+        if socket:
+            await self.tree.guard.finalize()
+
         # Wait for any background SearchAgents to flush their results onto
         # the tree before we exit. They run concurrently with the coordinator
         # by design (see coordinator/tools/search_ctx.py); if the loop closes
@@ -420,7 +440,7 @@ class CoordinatorOrchestrator:
         await self._run_finalize_hook()
 
         # ── Emergency: recover best submission ───────────────────────────
-        if emergency_timeout:
+        if emergency_timeout and not socket:
             self._recover_best_submission()
 
         # ── Persist run stats to workspace ───────────────────────────────
@@ -665,6 +685,7 @@ class CoordinatorOrchestrator:
             return
         messages_ref = agent.messages  # list is captured by reference
         for tool in agent.tools.values():
+            tool = getattr(tool, "inner", tool)
             if isinstance(tool, TreeAddNodeTool):
                 tool.set_prune_hook(lambda: prune_ideate_context(messages_ref))
 
@@ -751,6 +772,18 @@ class CoordinatorOrchestrator:
         # Task
         if self.config.task:
             parts.append(f"## Research Task\n\n{self.config.task}")
+
+        if getattr(self.tree, "guard", None):
+            parts.extend(self._eval_info_parts("Verified baseline"))
+            parts.append(
+                "Guarded JTR. Read README.md. Trunk and scores are managed automatically. "
+                "Use Read/Grep/Glob and Inspect, never shell commands. For each ideation round "
+                "use TreeView(format=constraints), then LoadSkill(idea_drafting), then "
+                "TreeAddNode with Mechanism:, Hypothesis:, Observable:, Conflicts:. "
+                "Dispatch leaves with RunExecutor or RunExecutorParallel. Executors use Evaluate. "
+                "Use GitMergeBranch for promotion. Do not supply scores or commands."
+            )
+            return "\n\n".join(parts)
 
         baseline = self.tree.meta.get("baseline_score")
 
@@ -892,7 +925,8 @@ class CoordinatorOrchestrator:
         self.tree.save()
 
         # Try loading cached baseline from a previous run
-        self._load_baseline_cache()
+        if not os.getenv("ARBOR_JTR_SOCKET"):
+            self._load_baseline_cache()
 
     def _load_baseline_cache(self) -> None:
         """Load baseline from .research_baseline.json or results/init/metrics.json."""

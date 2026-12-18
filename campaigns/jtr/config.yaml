@@ -1,0 +1,39 @@
+llm:
+  provider: openai-responses
+  model: x-test-2
+  base_url: http://127.0.0.1:18080/v1
+  reasoning_effort: medium
+  max_tokens: 65536
+
+max_cycles: 20
+max_tree_depth: 2
+executor_max_turns: 50
+max_retries: 1
+jtr_guardrails: true
+merge_threshold: 5.0
+
+enforce_protected: true
+protected_paths:
+  - README.md
+  - eval.sh
+  - 2phase_nsa/binary_plan/__init__.py
+  - 2phase_nsa/binary_plan/binary_plan.py
+  - 2phase_nsa/binary_plan/to_semijoin_plan.py
+  - 2phase_nsa/binary_plan/util.py
+
+budget_policy:
+  global_time_budget: 50400
+  max_parallel_executors: 2
+
+timeout:
+  executor: 2400
+  run_training_max: 900
+
+search:
+  enabled: false
+
+convergence:
+  enabled: true
+
+ui:
+  interaction_mode: auto

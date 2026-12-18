@@ -393,6 +393,18 @@ async def _build_and_run_executor_agent(
             config=executor_config,
         )
 
+        guard = getattr(tree, "guard", None)
+        if guard:
+            from .jtr import restrict
+
+            tools = restrict(tools, guard, guard.live[node_id])
+            system_prompt += (
+                "\nGuarded JTR: Edit, Write, Bash and RunTraining can change the policy. Shell tests use an offline, "
+                "writable policy copy in /work. Successful shell edits and results/ persist per attempt. Use Evaluate "
+                "for each dev measurement. The runtime commits automatically. No direct Git, "
+                "network, eval.sh or sibling branch access."
+            )
+
         agent = Agent(
             provider=provider,
             tools=tools,
@@ -482,6 +494,15 @@ async def _run_single_executor(
         return error
     assert node is not None  # validated above; for type-checkers
 
+    guard = getattr(tree, "guard", None)
+    if guard:
+        if node.status == "running" or node_id in guard.live:
+            return "Error: already running"
+        if node.status == "needs_retry":
+            if node.attempt > config.max_retries:
+                return "Error: retry budget exhausted"
+            attempt = node.attempt + 1
+
     from ...events import types as ev
 
     # ── 2. Mark as running ──────────────────────────────────────────────
@@ -499,7 +520,7 @@ async def _run_single_executor(
     # keeps each resume on its own auditable branch.
     resume_from = node.code_ref if (resume and node.code_ref) else None
     branch_name = _compute_branch_name(config, node_id, node.hypothesis)
-    if resume_from:
+    if resume_from or (guard and attempt > 1):
         branch_name = f"{branch_name}-a{attempt}"
     start_point = resume_from or config.trunk_branch
     worktree_path: Path | None = None
@@ -526,19 +547,25 @@ async def _run_single_executor(
 
     # ── 4-6. Build the executor agent and run it under timeout ──────────
     executor_t0 = asyncio.get_running_loop().time()
-    raw_report, agent_turns, stop_reason, agent = await _build_and_run_executor_agent(
-        tree=tree,
-        config=config,
-        provider=provider,
-        node=node,
-        node_id=node_id,
-        worktree_path=worktree_path,
-        actual_branch=actual_branch,
-        attempt=attempt,
-        resume=resume,
-        extra_turns=extra_turns,
-        additional_context=additional_context,
-    )
+    if guard:
+        authority = guard.start(node_id, attempt, actual_branch, worktree_path)
+    try:
+        raw_report, agent_turns, stop_reason, agent = await _build_and_run_executor_agent(
+            tree=tree,
+            config=config,
+            provider=provider,
+            node=node,
+            node_id=node_id,
+            worktree_path=worktree_path,
+            actual_branch=actual_branch,
+            attempt=attempt,
+            resume=resume,
+            extra_turns=extra_turns,
+            additional_context=additional_context,
+        )
+    finally:
+        if guard:
+            guard.close(authority)
 
     # ── 7. Finalize & clean up worktree ─────────────────────────────────
     # Verify protected paths BEFORE finalize commits anything, so uncommitted
@@ -582,6 +609,13 @@ async def _run_single_executor(
     result_text = parsed.get("result", "")
     code_ref = parsed.get("code_ref") or actual_branch
     eval_status = parsed.get("eval_status", "failed_to_run")
+
+    if guard:
+        complete = not tamper_changes and not raw_report.startswith(("[Timed out", "[Error:"))
+        score = guard.finish(authority, complete and stop_reason != "max_turns")
+        code_ref = actual_branch
+        eval_status = "scored" if score is not None else "failed_to_run"
+        parsed.update(score=score, code_ref=code_ref, eval_status=eval_status)
 
     # A tampered protected path makes the dev score untrustworthy: discard it so
     # this node cannot be merged on an inflated number.

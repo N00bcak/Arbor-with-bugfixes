@@ -1,0 +1,285 @@
+"""Tool boundary for the join-tree campaign. Models never choose a judge or a Git ref to execute."""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+import statistics
+from pathlib import Path
+from typing import Any
+
+from ...core.tools.base import Tool
+from ..jtr import POLICY, Attempt, Campaign, git, digest
+
+
+class Restricted(Tool):
+    """Expose only capabilities explicitly assigned to the current role."""
+
+    def __init__(self, tool: Tool, campaign: Campaign, attempt: Attempt | None = None):
+        super().__init__(cwd=tool.cwd, persist_results=False)
+        self.inner = tool
+        self.run = campaign
+        self.attempt = attempt
+        self.name = tool.name
+        self.is_read_only = self.name in ("Read", "Glob", "Grep")
+        self.description = tool.description
+        self.input_schema = tool.input_schema
+        self.root = Path(tool.cwd).resolve()
+        self.files = (
+            set(git(self.root, "ls-files").splitlines())
+            if self.name in ("Glob", "Grep", "Read")
+            else set()
+        )
+        if self.name in ("Bash", "RunTraining"):
+            self.description = (
+                "Run a local smoke test in a disposable offline snapshot. "
+                "Writable policy in /work, persistent scratch in results/. No Git. Successful commands save policy edits. "
+                "Use Edit/Write for changes and Evaluate for dev scores."
+            )
+            self.input_schema = {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout": {"type": "integer"},
+                },
+                "required": ["command"],
+            }
+        if self.name == "Grep":
+            self.description = "Find literal text across tracked files. Optional path limits the search."
+            self.input_schema = {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string"},
+                },
+                "required": ["pattern"],
+            }
+        if self.name in ("TreeUpdateNode", "TreeSetMeta", "GitMergeBranch"):
+            permitted = {
+                "TreeUpdateNode": {"node_id", "insight", "related_work"},
+                "TreeSetMeta": {"dataset_info"},
+                "GitMergeBranch": {"node_id", "source_branch"},
+            }[self.name]
+            self.input_schema = dict(
+                self.input_schema,
+                properties={
+                    k: v
+                    for k, v in self.input_schema["properties"].items()
+                    if k in permitted
+                },
+            )
+            self.description = {
+                "TreeUpdateNode": "Record interpretation. Scores, results and status are automatic.",
+                "TreeSetMeta": "Record dataset information. Evaluation metadata is locked.",
+                "GitMergeBranch": "Verify an eligible executor on held-out data and promote if better.",
+            }[self.name]
+
+    def deny(self, reason: str) -> str:
+        """Record denied operations without executing them."""
+        self.run.event("denied", tool=self.name, reason=reason)
+        return "Error: " + reason
+
+    def relative(self, path: str) -> str:
+        """Reject absolute escapes and all symlinks before handing paths to tools."""
+        target = (self.root / path).absolute()
+        if target.resolve() != target or not target.is_relative_to(self.root):
+            raise PermissionError("Outside allowed workspace")
+        return str(target.relative_to(self.root))
+
+    async def execute(self, **args: Any) -> str:
+        """Apply role, location and lifecycle checks before dispatch."""
+        run, a, name = self.run, self.attempt, self.name
+        if run.broken:
+            return self.deny("Run integrity lost")
+        if a and run.live.get(a.node) is not a:
+            return self.deny("Expired executor")
+        if name in ("Read", "Write", "Edit"):
+            path = self.relative(args["file_path"])
+            if name == "Read":
+                if path not in self.files:
+                    return self.deny("Only tracked files are readable")
+            elif not a or path != POLICY:
+                return self.deny("Only the assigned policy is editable")
+            args["file_path"] = str(self.root / path)
+        if name in ("Glob", "Grep"):
+            directory = self.relative(args.get("path") or ".")
+            files = [
+                p
+                for p in sorted(self.files)
+                if directory == "." or p == directory or p.startswith(directory + "/")
+            ]
+            if name == "Glob":
+                return "\n".join(
+                    p for p in files if fnmatch.fnmatchcase(p, args["pattern"])
+                )
+            return "\n".join(
+                f"{p}:{i}: {line}"
+                for p in files
+                for i, line in enumerate(
+                    (self.root / self.relative(p)).read_text().splitlines(), 1
+                )
+                if args["pattern"] in line
+            )
+        if name in ("Bash", "RunTraining"):
+            if not a or args.keys() - {"command", "timeout"} or not args.get("command"):
+                return self.deny("Use a foreground executor command")
+            if args["command"].strip() in ("bash eval.sh", "bash ./eval.sh"):
+                return await Evaluate(run, a).execute()
+            result = await run.request(
+                "smoke",
+                "local",
+                a.path,
+                a,
+                args["command"],
+                int(args.get("timeout", 600)),
+            )
+            if result["status"] == 200:
+                updated = result["updated"].encode()
+                if len(updated) > 65536 or digest(updated) != result["after"]:
+                    run.broken = True
+                    raise RuntimeError("Invalid shell edit receipt")
+                if result["after"] != result["policy_sha256"]:
+                    (a.path / POLICY).write_bytes(updated)
+                    git(a.path, "add", "--", POLICY)
+                    git(
+                        a.path,
+                        "commit",
+                        "-q",
+                        "-m",
+                        f"Executor shell edit {a.node}",
+                        "--",
+                        POLICY,
+                    )
+            return f"Status {result['status']}\n{result['output']}"
+        if name in ("TreeSetMeta", "TreeUpdateNode", "GitMergeBranch"):
+            if args.keys() - self.input_schema["properties"].keys():
+                return self.deny(
+                    "Evaluation, hypothesis and lifecycle fields are runtime-owned"
+                )
+            if name == "GitMergeBranch":
+                run.phase = "observe"
+                return await run.merge(**args)
+        if name == "TreeAddNode":
+            if run.phase != "draft":
+                return self.deny("First view constraints and load idea_drafting")
+            for label in ("Mechanism", "Hypothesis", "Observable", "Conflicts"):
+                if not re.search(rf"\b{label}\s*:", args["hypothesis"], re.I):
+                    return self.deny(f"Missing hypothesis field {label}")
+        if name in (
+            "RunExecutor",
+            "RunExecutorParallel",
+            "ResumeExecutor",
+            "TreePrune",
+        ):
+            run.phase = "observe"
+            if name == "RunExecutorParallel":
+                tasks = args.get("tasks")
+                if (
+                    not isinstance(tasks, list)
+                    or not 2 <= len(tasks) <= 4
+                    or any(
+                        not isinstance(t, dict) or not isinstance(t.get("node_id"), str)
+                        for t in tasks
+                    )
+                    or len({t["node_id"] for t in tasks}) != len(tasks)
+                ):
+                    return self.deny("Distinct executor tasks required")
+        result = await self.inner.execute(**args)
+        if name == "TreeView" and args.get("format") == "constraints":
+            run.phase = "constraints"
+        if (
+            name == "LoadSkill"
+            and args.get("skill_name") == "idea_drafting"
+            and result.startswith("# Skill: idea_drafting")
+            and run.phase == "constraints"
+        ):
+            run.phase = "draft"
+        return result
+
+
+class Evaluate(Tool):
+    """Measure the live attempt's committed policy via the private judge."""
+
+    name = "Evaluate"
+    description = "Evaluate your current rewrite_policy.py on dev. No arguments. The runtime records the score."
+    input_schema = {"type": "object", "properties": {}, "additionalProperties": False}
+
+    def __init__(self, run: Campaign, attempt: Attempt):
+        super().__init__(cwd=str(attempt.path), persist_results=False)
+        self.run, self.attempt = run, attempt
+
+    async def execute(self, **args: Any) -> str:
+        """Never accept user-selected identity, worktree, command, or split."""
+        a = self.attempt
+        if args or self.run.live.get(a.node) is not a:
+            return "Error: invalid or expired attempt"
+        if git(a.path, "status", "--porcelain", "--", POLICY):
+            git(a.path, "add", "--", POLICY)
+            git(a.path, "commit", "-q", "-m", f"Measure {a.node}", "--", POLICY)
+        a.last = None
+        a.last, output = await self.run.measure("executor", "dev", a.path, a)
+        return output
+
+
+class Inspect(Tool):
+    """Read trusted history and statistics without giving the coordinator a shell."""
+
+    name = "Inspect"
+    is_read_only = True
+    description = "Inspect trunk history, an executor's verified policy diff by node_id, or summarize numbers."
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "node_id": {"type": "string"},
+            "values": {"type": "array", "items": {"type": "number"}, "minItems": 1},
+        },
+    }
+
+    def __init__(self, run: Campaign):
+        super().__init__(cwd=str(run.root), persist_results=False)
+        self.run = run
+
+    async def execute(self, **args: Any) -> str:
+        """Only runtime-recorded commit hashes reach Git."""
+        if "values" in args:
+            v = args["values"]
+            return f"n={len(v)} mean={statistics.mean(v)} median={statistics.median(v)}"
+        if "node_id" in args:
+            a = self.run.finished.get(args["node_id"])
+            if not a or not a.tip:
+                return "Error: no verified attempt"
+            return git(
+                self.run.root, "diff", "--no-ext-diff", a.base, a.tip, "--", POLICY
+            )
+        return git(self.run.root, "log", "--first-parent", "--oneline", "-30")
+
+
+def restrict(
+    tools: list[Tool], run: Campaign, attempt: Attempt | None = None
+) -> list[Tool]:
+    """Build a closed registry. Newly introduced upstream tools require explicit review."""
+    allowed = {"Read", "Glob", "Grep"}
+    if attempt:
+        allowed.update({"Edit", "Write", "Bash", "RunTraining"})
+    else:
+        allowed.update(
+            {
+                "TreeView",
+                "TreeAddNode",
+                "TreeUpdateNode",
+                "TreeSetMeta",
+                "TreePrune",
+                "TreePropagate",
+                "LoadSkill",
+                "RecordFinding",
+                "RunExecutor",
+                "RunExecutorParallel",
+                "ResumeExecutor",
+                "GitMergeBranch",
+            }
+        )
+    result: list[Tool] = [
+        Restricted(t, run, attempt) for t in tools if t.name in allowed
+    ]
+    result.append(Evaluate(run, attempt) if attempt else Inspect(run))
+    return result

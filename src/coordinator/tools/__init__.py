@@ -153,5 +153,9 @@ def get_coordinator_tools(
                 )
             )
 
+    if getattr(tree, "guard", None):
+        from .jtr import restrict
+
+        return restrict(tools, tree.guard)
     return tools
 
