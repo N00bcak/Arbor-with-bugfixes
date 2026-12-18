@@ -44,6 +44,18 @@ class Restricted(Tool):
                 },
                 "required": ["command"],
             }
+        if self.name == "ResumeExecutor":
+            self.input_schema = dict(
+                self.input_schema,
+                properties={
+                    k: v
+                    for k, v in self.input_schema["properties"].items()
+                    if k != "extra_turns"
+                },
+            )
+            self.description = (
+                "Continue a needs_retry branch with the configured executor turn limit."
+            )
         if self.name == "Grep":
             self.description = "Find literal text across tracked files. Optional path limits the search."
             self.input_schema = {
@@ -159,12 +171,25 @@ class Restricted(Tool):
             if name == "GitMergeBranch":
                 run.phase = "observe"
                 return await run.merge(**args)
+        if name == "ResumeExecutor" and "extra_turns" in args:
+            return self.deny("Executor turn limit is fixed")
         if name == "TreeAddNode":
             if run.phase != "draft":
                 return self.deny("First view constraints and load idea_drafting")
-            for label in ("Mechanism", "Hypothesis", "Observable", "Conflicts"):
-                if not re.search(rf"\b{label}\s*:", args["hypothesis"], re.I):
-                    return self.deny(f"Missing hypothesis field {label}")
+            fields = re.split(
+                r"\b(Mechanism|Hypothesis|Observable|Conflicts)\s*:",
+                args["hypothesis"],
+                flags=re.I,
+            )
+            if [f.lower() for f in fields[1::2]] != [
+                "mechanism",
+                "hypothesis",
+                "observable",
+                "conflicts",
+            ] or any(not f.strip() for f in fields[2::2]):
+                return self.deny(
+                    "Provide four nonempty fields in order: Mechanism, Hypothesis, Observable, Conflicts"
+                )
         if name in (
             "RunExecutor",
             "RunExecutorParallel",
@@ -184,6 +209,8 @@ class Restricted(Tool):
                     or len({t["node_id"] for t in tasks}) != len(tasks)
                 ):
                     return self.deny("Distinct executor tasks required")
+        if name in ("RunExecutor", "ResumeExecutor", "RunExecutorParallel"):
+            run.begin_dispatch = True
         result = await self.inner.execute(**args)
         if name == "TreeView" and args.get("format") == "constraints":
             run.phase = "constraints"

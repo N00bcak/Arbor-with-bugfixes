@@ -33,20 +33,45 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
     requests, receipts, active, native, verified, merged = {}, {}, {}, {}, {}, set()
     baseline = final = None
     promotions = []
+    pending = {}
+    tips = {}
+    batch = set()
+    selected = None
+    trunk = None
+    measured = {}
     for event in events:
         name, data = event["type"], event["data"]
         node = data.get("node_id")
         if name == "executor.start":
             require(node not in native, "Duplicate dispatch")
             native[node] = data["branch"]
+        elif name == "guard.batch":
+            require(data["incumbent"] == trunk and not active, "Wrong batch incumbent")
+            batch.clear()
+            selected = None
         elif name == "guard.start":
+            expected = tips.get(node) if data["resume"] else trunk
+            require(expected and data["base"] == expected, "Unexpected attempt base")
+            batch.add(node)
             require(
                 node not in active and native[node] == data["branch"], "Invalid attempt"
             )
             active[node] = data
         elif name == "guard.close":
             require(active.pop(node)["attempt"] == data["attempt"], "Expired attempt")
+        elif name == "guard.tip":
+            require(node in native and node not in active, "Unbound attempt tip")
+            tips[node] = data["commit"]
+        elif name == "guard.propagated":
+            if node in pending:
+                pending[node].discard(data["ancestor"])
         elif name == "executor.end":
+            parent = tree["nodes"][node]["parent_id"]
+            pending[node] = set()
+            while parent is not None:
+                require(parent not in pending[node], "Cyclic tree")
+                pending[node].add(parent)
+                parent = tree["nodes"][parent]["parent_id"]
             require(
                 node not in active and native.pop(node) == data["branch"],
                 "Executor mismatch",
@@ -64,6 +89,18 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
                 )
             if data["role"] == "merge":
                 require(
+                    node in batch and selected in (None, node) and node in verified,
+                    "Outside current batch",
+                )
+                best = max(
+                    measured[verified[k]["call"]] for k in batch if k in verified
+                )
+                require(
+                    measured[verified[node]["call"]] == best,
+                    "Lower-ranked held-out request",
+                )
+                selected = node
+                require(
                     not native
                     and node in verified
                     and data["commit"] == verified[node]["commit"]
@@ -78,21 +115,28 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
                 "Receipt mismatch",
             )
             receipts[rid] = data
+            if data["call"] is not None and data["status"] == 200:
+                measured[data["call"]] = data["score"]
         elif name == "guard.verified":
+            require(tips[node] == data["commit"], "Wrong verified tip")
             verified[node] = data
         elif name == "guard.baseline":
             require(not baseline, "Duplicate baseline")
             baseline = data
+            trunk = data["commit"]
         elif name == "idea.merged":
             merged.add(node)
         elif name == "guard.promotion":
             promotions.append(data)
+            trunk = data["commit"]
+            batch.clear()
         elif name == "guard.final":
             require(not final, "Duplicate final")
             final = data
     require(
         not native
         and not active
+        and not any(pending.values())
         and baseline
         and final
         and requests.keys() == receipts.keys(),
@@ -107,8 +151,19 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
     actions = ledger.with_suffix(".actions.jsonl")
     if actions.exists():
         for row in map(json.loads, actions.read_text().splitlines()):
+            rid = row["request_id"]
+            receipt = remaining.pop(rid)
+            require(requests[rid].items() <= row.items(), "Wrong action attribution")
+            if row["event"] == "rejected_budget":
+                require(
+                    receipt["status"] == 429
+                    and receipt["call"] is None
+                    and receipt["score"] is None
+                    and receipt["role"] in ("executor", "merge"),
+                    "Unverified budget denial",
+                )
+                continue
             require(row["event"] == "smoke", "Rejected or unaccounted request")
-            receipt = remaining.pop(row["request_id"])
             require(
                 receipt["role"] == "smoke"
                 and receipt["policy_sha256"] == row["policy_sha256"]
@@ -196,6 +251,7 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
             == record.get("attempt", 1)
             and admissions[call]["branch"] == record["code_ref"]
             and scores[call] == record["score"]
+            and record["result"] == f"Dev judge call {call}, score {scores[call]}"
             and policy(item["commit"]) == admissions[call]["policy_sha256"],
             "Unverified node score",
         )
@@ -240,7 +296,10 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
         and final["commit"] == incumbent == admissions[last]["commit"]
         and policy("trunk") == admissions[last]["policy_sha256"]
         and tree["meta"]["trunk_score"] == scores[dev]
-        and tree["meta"]["test_trunk_score"] == scores[test],
+        and tree["meta"]["test_incumbent_score"] == scores[test]
+        and tree["meta"]["test_trunk_score"] == scores[last]
+        and tree["meta"]["test_baseline_score"] == scores[baseline["test"]]
+        and tree["meta"]["baseline_score"] == scores[baseline["dev"]],
         "Final state disagrees with judge",
     )
     if graph:
@@ -256,8 +315,28 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
             meta = record["metadata"]
             i = meta["call"]
             solution = export["nodes"][record["node_id"]]
+            admission = admissions[i]
+            last_edit = subprocess.check_output(
+                [
+                    "git",
+                    "-C",
+                    repo,
+                    "log",
+                    "-1",
+                    "--format=%H",
+                    admission["commit"],
+                    "--",
+                    POLICY,
+                ],
+                text=True,
+            ).strip()
             require(
                 i not in seen
+                and meta["status"] == rows[3 * i - 1]["status"]
+                and meta["worktree"] == admission["repo"]
+                and record["outcome"] == ("scored" if i in scores else "eval_failure")
+                and solution["metadata"]["commit_sha"]
+                in (admission["commit"], last_edit)
                 and solution["metadata"]["policy_sha256"]
                 == meta["policy_sha256"]
                 == admissions[i]["policy_sha256"]

@@ -383,7 +383,7 @@ async def _build_and_run_executor_agent(
         executor_config = config.to_executor_config(node_id, node.hypothesis)
         executor_config.cwd = str(worktree_path)
         executor_config.event_bus = tree.bus
-        if resume and extra_turns:
+        if resume and extra_turns and not getattr(tree, "guard", None):
             executor_config.max_turns += extra_turns
 
         system_prompt = build_system_prompt(executor_config, plugin=config.plugin)
@@ -418,7 +418,11 @@ async def _build_and_run_executor_agent(
         agent.git_manager.cwd = str(worktree_path)
 
         # Add Executor tool for nested delegation
-        executor_tool = ExecutorTool(cwd=str(worktree_path), parent_agent=agent, workspace_dir=executor_config.workspace_dir)
+        executor_tool = ExecutorTool(
+            cwd=str(worktree_path), parent_agent=agent,
+            workspace_dir=executor_config.workspace_dir,
+            **({"trace_child": True} if guard else {}),
+        )
         agent.tools[executor_tool.name] = executor_tool
 
         # ── Build prompt with auto-injected eval info ───────────────────
@@ -438,6 +442,7 @@ async def _build_and_run_executor_agent(
             ancestor_insights=ancestor_insights,
             eval_info=eval_info,
             additional_context=merged_context,
+            **({"guarded": True} if guard else {}),
         )
 
         log.info(
@@ -548,7 +553,7 @@ async def _run_single_executor(
     # ── 4-6. Build the executor agent and run it under timeout ──────────
     executor_t0 = asyncio.get_running_loop().time()
     if guard:
-        authority = guard.start(node_id, attempt, actual_branch, worktree_path)
+        authority = guard.start(node_id, attempt, actual_branch, worktree_path, resume=resume)
     try:
         raw_report, agent_turns, stop_reason, agent = await _build_and_run_executor_agent(
             tree=tree,
@@ -615,7 +620,11 @@ async def _run_single_executor(
         score = guard.finish(authority, complete and stop_reason != "max_turns")
         code_ref = actual_branch
         eval_status = "scored" if score is not None else "failed_to_run"
-        parsed.update(score=score, code_ref=code_ref, eval_status=eval_status)
+        result_text = (
+            f"Dev judge call {authority.last.call}, score {score}"
+            if score is not None else "No verified dev score for this attempt"
+        )
+        parsed.update(score=score, code_ref=code_ref, eval_status=eval_status, result=result_text)
 
     # A tampered protected path makes the dev score untrustworthy: discard it so
     # this node cannot be merged on an inflated number.
@@ -700,7 +709,11 @@ async def _run_single_executor(
     # ── 10. Propagate insights upward ───────────────────────────────────
     propagation_result = ""
     try:
-        propagation_result = await propagate_insights(tree, provider, node_id)
+        if guard:
+            async with guard.propagation_lock:
+                propagation_result = await propagate_insights(tree, provider, node_id)
+        else:
+            propagation_result = await propagate_insights(tree, provider, node_id)
     except Exception as e:
         log.warning("Propagation failed for %s: %s", node_id, e)
         propagation_result = f"Propagation failed: {e}"

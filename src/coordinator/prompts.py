@@ -23,7 +23,7 @@ def build_coordinator_system_prompt(config: CoordinatorConfig) -> str:
         _idea_interaction_section(config),
         _tree_section(config),
         _executor_section(),
-        _decision_section(config),
+        "" if config.jtr_guardrails else _decision_section(config),
         _environment_section(config),
         _grounded_ideation_section(config),
         _related_work_annotation_section(config),
@@ -322,6 +322,44 @@ def _arbor_cycle_protocol_section(config: CoordinatorConfig) -> str:
         ideate_inject = f"\n\n**Plugin — IDEATE strategy:**\n\n{config.plugin.meta_ideate_inject.rstrip()}\n"
 
     ideate_body = _ideate_body_section(config)
+    if config.jtr_guardrails:
+        return f"""# Arbor Cycle Research Protocol
+
+## Step 0: INIT
+Arbor already measured both baselines and owns evaluation commands, Git,
+scores and status. Read README.md and inspect the tracked source.
+
+## Iterative Research Loop
+Repeat until you exhaust promising directions or reach {config.max_cycles} cycles.
+
+### Step 1: OBSERVE
+Use Read, Grep, Glob and Inspect for code, history and verified diffs.
+Use TreeView for insights, constraints and the current frontier.
+Identify why prior experiments failed.
+
+### Step 2: IDEATE
+{ideate_body}
+
+### Step 3: SELECT
+Prefer diverse, high-impact pending leaves with clear evidence, an
+implementation path and recoverable failure modes.
+
+### Step 4: DISPATCH & UPDATE
+RunExecutor dispatches one leaf. RunExecutorParallel compares independent
+leaves in one batch. Executors use Evaluate on dev. Arbor records the
+verified result and branch and propagates insights to the root.
+For needs_retry, use ResumeExecutor(node_id) on the preserved branch,
+RunExecutor from trunk or TreePrune with a reason. Use TreeUpdateNode
+for interpretations and TreePropagate to refresh their ancestors.
+
+### Step 5: DECIDE
+Before dispatching a new batch, request GitMergeBranch(source_branch,
+node_id) for the highest dev score if the relative gain reaches
+{config.merge_threshold}%. Only a strict held-out improvement promotes.
+Arbor updates trunk and metadata. Combine complementary ideas by
+proposing a new leaf on the updated trunk. Prune falsified directions
+with a reason, then return to OBSERVE. Stop for diminishing returns or
+when no promising directions remain. Arbor runs the final test automatically."""
 
     return f"""\
 # Arbor Cycle Research Protocol

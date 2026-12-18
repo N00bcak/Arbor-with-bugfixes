@@ -582,9 +582,12 @@ async def propagate_insights(
         children = tree.get_children(ancestor.id)
         child_parts: list[str] = []
         for child in children:
-            if child.insight:
+            observation = child.insight
+            if getattr(tree, "guard", None) and not observation:
+                observation = child.result
+            if observation:
                 score_str = f" (score={child.score:.1f}%)" if child.score is not None else ""
-                child_parts.append(f"- [{child.id}, {child.status}{score_str}]: {child.insight}")
+                child_parts.append(f"- [{child.id}, {child.status}{score_str}]: {observation}")
 
         if not child_parts:
             continue
@@ -630,7 +633,12 @@ async def propagate_insights(
             log.warning("LLM call failed during propagation for %s: %s", ancestor.id, exc)
             continue
 
+        guard = getattr(tree, "guard", None)
+        if guard and not summary:
+            continue
         await tree.async_update_node(ancestor.id, insight=summary)
+        if guard:
+            guard.event("propagated", node_id=node_id, ancestor=ancestor.id)
         short = summary[:100] + "..." if len(summary) > 100 else summary
         updated.append(f"  {ancestor.id}: {short}")
 

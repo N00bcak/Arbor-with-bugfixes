@@ -57,6 +57,12 @@ class Campaign:
         self.root = Path(config.cwd).resolve()
         self.socket = socket
         self.retries = config.eval_retries
+        self.retry_delay = config.eval_retry_base_delay
+        self.max_delay = config.eval_retry_max_delay
+        self.tips: dict[str, str] = {}
+        self.batch: set[str] = set()
+        self.begin_dispatch = True
+        self.propagation_lock = asyncio.Lock()
         self.threshold = float(config.merge_threshold)
         if not math.isfinite(self.threshold) or self.threshold < 0:
             raise ValueError("Invalid development threshold")
@@ -156,9 +162,10 @@ class Campaign:
         """Reject malformed and failed results, including printed zero scores on errors."""
         reply = await self.request(role, split, path, attempt)
         if split == "test":
-            for _ in range(self.retries):
+            for retry in range(self.retries):
                 if reply["status"] not in (502, 503, 504):
                     break
+                await asyncio.sleep(min(self.max_delay, self.retry_delay * 2**retry))
                 reply = await self.request(role, split, path, attempt)
         score = reply.get("score")
         if (
@@ -201,11 +208,24 @@ class Campaign:
             threshold=self.threshold,
         )
 
-    def start(self, node: str, number: int, branch: str, path: Path) -> Attempt:
+    def start(
+        self, node: str, number: int, branch: str, path: Path, *, resume: bool = False
+    ) -> Attempt:
         """Bind a freshly dispatched workspace to one node and one attempt."""
         base = git(path, "rev-parse", "HEAD")
         if node in self.live or git(path, "branch", "--show-current") != branch:
             raise RuntimeError("Duplicate or mismatched executor")
+        expected = self.tips.get(node) if resume else self.incumbent
+        if base != expected:
+            self.broken = True
+            raise RuntimeError("Executor started from the wrong commit")
+        # Repairing an incomplete member keeps the original parallel comparison.
+        if self.begin_dispatch:
+            if number == 1 or node not in self.batch:
+                self.batch.clear()
+                self.event("batch", incumbent=self.incumbent)
+            self.begin_dispatch = False
+        self.batch.add(node)
         a = Attempt(node, number, branch, path, base)
         self.live[node] = a
         self.finished.pop(node, None)
@@ -215,6 +235,7 @@ class Campaign:
             attempt=number,
             branch=branch,
             base=base,
+            resume=resume,
             repo=str(path),
         )
         return a
@@ -227,6 +248,8 @@ class Campaign:
     def finish(self, a: Attempt, successful: bool) -> float | None:
         """Only score an attempt ending on the exact bytes last evaluated."""
         tip = git(self.root, "rev-parse", "refs/heads/" + a.branch)
+        self.tips[a.node] = tip
+        self.event("tip", node_id=a.node, attempt=a.number, commit=tip)
         data = subprocess.check_output(
             ["git", "-C", str(self.root), "show", f"{tip}:{POLICY}"]
         )
@@ -269,6 +292,12 @@ class Campaign:
             < abs(self.dev.score) * self.threshold / 100
         ):
             return "Error: insufficient development improvement"
+        if node_id not in self.batch or any(
+            other.last and other.last.score > a.last.score
+            for key, other in self.finished.items()
+            if key in self.batch
+        ):
+            return "Error: only a top dev score in the current batch qualifies"
         if a.last.sha in self.tested or a.last.sha == self.dev.sha:
             return "Error: policy already tested"
         if git(self.root, "diff", "--name-only", self.incumbent, a.tip) != POLICY:
@@ -282,6 +311,7 @@ class Campaign:
                 if digest((checkout / POLICY).read_bytes()) != a.last.sha:
                     raise RuntimeError("Candidate digest mismatch")
                 self.tested.add(a.last.sha)
+                self.batch.clear()
                 test, _ = await self.measure("merge", "test", checkout, a)
             finally:
                 git(self.root, "worktree", "remove", "--force", str(checkout))
@@ -327,6 +357,10 @@ class Campaign:
         if self.live or self.broken or not self.clean():
             raise RuntimeError("Incomplete or inconsistent run")
         final, _ = await self.measure("final", "test", self.root)
+        self.tree.meta.update(
+            test_incumbent_score=self.test.score, test_trunk_score=final.score
+        )
+        self.tree.save()
         self.event(
             "final", commit=self.incumbent, call=final.call, calls=len(self.calls)
         )

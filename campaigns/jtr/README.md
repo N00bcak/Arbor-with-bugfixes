@@ -23,8 +23,14 @@ disabled here. Executor retries within a session still work.
 - Evaluate measures the current committed policy on dev. The runtime owns
   Git, measurement records, both baseline scores and promotion. The latest
   successful measurement must match the final policy. A strict dev gain
-  of at least 5% qualifies for a held-out check. Promotion requires strict
+  of at least 5% qualifies the best candidate in the current dispatch
+  batch for a held-out check. Promotion requires strict
   improvement there and a merge tree identical to the tested tree.
+  A retry of an unfinished member keeps its batch. A fresh dispatch starts
+  a new comparison. Request promotion before starting another batch.
+  The last call and up to 900 seconds of the 250-call, 48,000-second budget
+  are reserved for the final test. The report uses this fresh result.
+  The promotion comparator stays separately recorded as test_incumbent_score.
 
 Shell stdout and agent reports are untrusted. These checks constrain
 recorded actions and scores. They cannot infer every experiment inside
@@ -57,3 +63,27 @@ and Git history. The launcher runs this check on successful exit. After
 translation, append the exported graph JSON path as a third argument to
 check graph coverage too. Treat any failure as incomplete evidence.
 The synthetic tests exercise the audit contract, not a real benchmark.
+
+## Source checks
+
+The reference is [Jin et al., arXiv:2606.11926v1](https://arxiv.org/pdf/2606.11926v1).
+The implementation baseline is Arbor a633f56 with the local deployment
+patches in nus-baseline. The incident evidence is recorded in the sibling
+research repository under trace2fix/docs/logs/2026-12-19.md.
+
+| Evidence | Local check |
+| --- | --- |
+| Algorithm 2, p. 26, lines 7–20 | Refresh constraints and load idea_drafting before a batch. Require all four proposal fields. Check each new branch against the incumbent and a resumed branch against the previous attempt tip. |
+| Algorithm 2, lines 22–35 | Track ancestor updates through the root. Limit held-out selection to a highest-scoring candidate. Compare like splits and keep the final test separate. |
+| Tables 6 and 8, pp. 28–29 | The coordinator has typed inspection tools. Executors retain policy editing, shell tests and nested delegation. Nested tools emit events on the parent node. |
+| Appendix B.4.3, p. 30 | Bind evaluation to the attempt and commit. Test a detached candidate and retry transient test failures with capped exponential backoff. |
+| Trials 01, 04 and 05 | Deny coordinator-created branches, expired executor access, forged tree scores and model-edited comparators. Branch names alone cannot authorize evaluation. |
+
+This is a task adaptation. The runtime fixes the evaluator contract,
+accepts only structured scores and replaces coordinator Bash with typed
+inspection. The published tool table names a separate fatal_flaw_scan
+skill. This revision ships the probe and self-check inside idea_drafting.
+The gate can verify tool order and field structure. It cannot verify
+that the model performed a sound scientific review. The current graph
+export omits the judge role and split. Keep the original ledger alongside
+it and join by call number before comparing scores.

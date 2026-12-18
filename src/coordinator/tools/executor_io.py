@@ -105,11 +105,15 @@ def _build_executor_prompt(
     ancestor_insights: str,
     eval_info: str,
     additional_context: str | None,
+    guarded: bool = False,
 ) -> str:
     """Build the user message for a executor."""
     parts = [
         f"## Codebase\n\nWorking directory: {worktree_path}",
         (
+            "Use relative file paths. Shell commands see an isolated copy at /work. "
+            "Arbor manages Git. Use Evaluate for dev measurements on this attempt."
+            if guarded else
             "## Git Isolation\n\n"
             "You are running in an isolated git worktree created from the current "
             "coordinator trunk. Do not checkout a different branch and do not `cd` "
@@ -148,11 +152,13 @@ def _build_executor_prompt(
         "given a fair shot. The goal is to separate 'idea quality' from "
         "'implementation quality': a bad score should mean the idea itself "
         "didn't help, not that the code was buggy.\n"
+        + ("5. **EVALUATE**: Call Evaluate on the final policy. A verified dev score is required.\n"
+        if guarded else
         "5. **EVALUATE**: Once the implementation is solid, run the full "
         "evaluation command to get the definitive score. You may skip full "
         "eval ONLY if, after a thorough and correct implementation, quick "
-        "checks already make the outcome unambiguous.\n"
-        "6. **REPORT**: Provide:\n"
+        "checks already make the outcome unambiguous.\n")
+        + "6. **REPORT**: Provide:\n"
         "   - **Changes**: Files modified\n"
         "   - **Baseline vs Result**: Metrics comparison\n"
         "   - **Score**: The primary metric value achieved "

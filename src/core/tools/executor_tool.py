@@ -76,9 +76,10 @@ class ExecutorTool(Tool):
     is_read_only = False  # Sub-agents can make changes
     max_result_chars = 50_000
 
-    def __init__(self, *, cwd: str, parent_agent: Agent, **kwargs: Any):
+    def __init__(self, *, cwd: str, parent_agent: Agent, trace_child: bool = False, **kwargs: Any):
         super().__init__(cwd=cwd, **kwargs)
         self._parent = parent_agent
+        self._trace_child = trace_child
 
     async def execute(self, **kwargs: Any) -> str:
         from ..agent import Agent
@@ -102,6 +103,13 @@ class ExecutorTool(Tool):
             auto_git=False,  # Don't auto-commit from executors
             verbose=parent.verbose,
         )
+        if self._trace_child:
+            if not 1 <= max_turns <= parent.max_turns:
+                return f"Error: nested max_turns must be between 1 and {parent.max_turns}"
+            child_config.event_bus = parent.event_bus
+            child_config.node_id = parent.node_id
+            child_config.agent_label = f"{parent.agent_label}:nested"
+            child_config.workspace_dir = parent.workspace_dir
         child_config.run_training_stage_timeouts = parent.run_training_stage_timeouts
         child_config.budget_policy_summary = parent.budget_policy_summary
 

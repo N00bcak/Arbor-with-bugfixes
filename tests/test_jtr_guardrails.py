@@ -14,7 +14,7 @@ from arbor.coordinator.jtr import POLICY, digest, git
 from arbor.coordinator.orchestrator import CoordinatorOrchestrator
 from arbor.core.agent import Agent
 from arbor.core.config_resolve import resolve_config
-from arbor.core.llm.base import LLMResponse, TextBlock
+from arbor.core.llm.base import LLMResponse, TextBlock, ToolCall
 from arbor.events.bus import EventBus
 from arbor.events.subscribers.file_logger import JsonlFileLogger
 from campaigns.jtr.audit import audit
@@ -97,6 +97,20 @@ def test_campaign(tmp_path, setup, monkeypatch):
         tools = agent.tools
         if "Evaluate" in tools:
             a = tools["Evaluate"].attempt
+            if prompt == "nested check":
+                assert agent.config.node_id == a.node and agent.config.event_bus is bus
+                await agent._execute_tools(
+                    [
+                        ToolCall(
+                            "nested-write", "Write", dict(file_path=POLICY, content="3")
+                        )
+                    ]
+                )
+                return "child edited"
+            assert (
+                "git branch --show-current" not in prompt and "Call Evaluate" in prompt
+            )
+            assert agent.config.max_turns == conf.executor_max_turns
             expired.append(tools["Evaluate"])
             assert "RunTraining" in tools and "Bash" in tools
             assert (
@@ -109,7 +123,20 @@ def test_campaign(tmp_path, setup, monkeypatch):
             if a.node == "1.2" and a.number == 1:
                 return "Could not score"
             v = "1.01" if a.node == "1.2" else "2"
-            await tools["Write"].execute(file_path=POLICY, content="3")
+            if a.node == "1.1":
+                child = tools["Executor"]
+                assert (
+                    await child.execute(
+                        description="limit", prompt="nested check", max_turns=1000
+                    )
+                ).startswith("Error")
+                assert (
+                    await child.execute(description="write", prompt="nested check")
+                    == "child edited"
+                )
+                assert (a.path / POLICY).read_text() == "3"
+            else:
+                await tools["Write"].execute(file_path=POLICY, content="3")
             await tools["Edit"].execute(
                 file_path=POLICY, old_string="3", new_string="1.01"
             )
@@ -131,6 +158,8 @@ def test_campaign(tmp_path, setup, monkeypatch):
             and "Write" not in tools
             and "Edit" not in tools
         )
+        assert "Arbor runs the final test automatically" in agent.system_prompt
+        assert "update trunk_score via TreeSetMeta" not in agent.system_prompt
         assert "fixture" in await tools["Read"].execute(file_path="README.md")
         assert "README.md" in await tools["Glob"].execute(pattern="*.md")
         assert "fixture" in await tools["Grep"].execute(pattern="fixture")
@@ -149,6 +178,12 @@ def test_campaign(tmp_path, setup, monkeypatch):
         assert (await add(parent_id="ROOT", hypothesis=hypothesis)).startswith("Error")
         await tools["TreeView"].execute(format="constraints")
         await tools["LoadSkill"].execute(skill_name="idea_drafting")
+        assert (
+            await add(
+                parent_id="ROOT",
+                hypothesis="Mechanism: Hypothesis: Observable: Conflicts:",
+            )
+        ).startswith("Error")
         for parent in ["ROOT", "1", "1"]:
             assert (await add(parent_id=parent, hypothesis=hypothesis)).startswith(
                 "Added"
@@ -161,14 +196,20 @@ def test_campaign(tmp_path, setup, monkeypatch):
         run = tools["RunExecutorParallel"].execute
         assert (await run(tasks=[{"node_id": "1.1"}] * 2)).startswith("Error")
         await run(tasks=[{"node_id": "1.1"}, {"node_id": "1.2"}])
+        assert (await add(parent_id="ROOT", hypothesis=hypothesis)).startswith("Error")
         tree = orchestrator.tree
         assert tree.get_node("1.2").status == "needs_retry"
+        assert (
+            await tools["ResumeExecutor"].execute(node_id="1.2", extra_turns=10000)
+        ).startswith("Error")
         await tools["ResumeExecutor"].execute(node_id="1.2")
         assert tree.get_node("1.2").score == 1.01
         for tool in expired:
             assert (await tool.execute()).startswith("Error")
         a = tree.get_node("1.1")
         assert a.score == 2 and a.status == "done", a
+        assert "999" not in a.result and "Dev judge call" in a.result
+        assert tree.get_node("ROOT").insight and tree.get_node("1").insight
         merge = tools["GitMergeBranch"].execute
         for branch in (
             "coord/calib-bf12-bw15",
@@ -214,6 +255,13 @@ def test_campaign(tmp_path, setup, monkeypatch):
                 thread.join()
                 log.close()
     assert len(expired) == 3
+    events = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
+    assert [
+        e["type"]
+        for e in events
+        if e["data"].get("agent") == "sub:1.1:nested"
+        and e["data"].get("name") == "Write"
+    ] == ["tool.start", "tool.end"]
     assert audit(tmp_path, "101") == 6
     assert git(repo, "show", f"trunk:{POLICY}") == "2"
     graph = tmp_path / "graph.json"
@@ -227,16 +275,32 @@ def test_campaign(tmp_path, setup, monkeypatch):
         key = str(a["call"])
         sha = s["policy_sha256"]
         export["nodes"][sha] = {
-            "metadata": {"policy_sha256": sha},
+            "metadata": {
+                "policy_sha256": sha,
+                "commit_sha": git(
+                    repo, "log", "-1", "--format=%H", a["commit"], "--", POLICY
+                ),
+            },
             "raw_solution": (judge.patches / (sha + ".py")).read_text(),
         }
         export["evaluations"][key] = {
             "node_id": sha,
-            "metadata": {"call": a["call"], "policy_sha256": sha},
+            "metadata": {
+                "call": a["call"],
+                "policy_sha256": sha,
+                "status": r["status"],
+                "worktree": a["repo"],
+            },
+            "outcome": "scored",
             "metrics": {"primary": r["score"]},
         }
     graph.write_text(json.dumps(export))
     assert audit(tmp_path, "101", graph) == 6
+    export["evaluations"]["6"]["metadata"]["status"] = 422
+    graph.write_text(json.dumps(export))
+    with pytest.raises(ValueError, match="Wrong graph"):
+        audit(tmp_path, "101", graph)
+    export["evaluations"]["6"]["metadata"]["status"] = 200
     export["evaluations"]["6"]["node_id"] = export["evaluations"]["1"]["node_id"]
     graph.write_text(json.dumps(export))
     with pytest.raises(ValueError, match="Wrong graph"):
@@ -253,9 +317,24 @@ def test_campaign(tmp_path, setup, monkeypatch):
         audit(tmp_path, "101")
     shell_patch.write_bytes(b"2\n")
     patch = judge.patches / (rows[0]["policy_sha256"] + ".py")
+    saved = patch.read_bytes()
     patch.write_text("changed")
     with pytest.raises(ValueError, match="Corrupt policy"):
         audit(tmp_path, "101")
+    patch.write_bytes(saved)
+    journal = session / "events.jsonl"
+    clean = journal.read_bytes()
+    journal.write_text(
+        "".join(
+            json.dumps(e) + "\n"
+            for e in events
+            if e["type"] != "guard.propagated" or e["data"]["ancestor"] != "ROOT"
+        )
+    )
+    with pytest.raises(ValueError, match="Missing lifecycle"):
+        audit(tmp_path, "101")
+    journal.write_bytes(clean)
+    assert audit(tmp_path, "101") == 6
 
 
 def test_reject_development_only(tmp_path, setup):
@@ -281,11 +360,16 @@ def test_budget_and_replays(tmp_path, setup):
     with pytest.raises(ValueError):
         judge.handle(dict(req, policy="forged"))
     judge.calls, judge.seconds = 249, 47943
-    assert judge.handle(req.copy())["call"] == 250
+    assert judge.handle(dict(req, request_id="dev"))["status"] == 429
+    final = dict(req, role="final", split="test")
+    assert judge.handle(final.copy())["call"] == 250
     assert json.loads(judge.ledger.read_text().splitlines()[0])["timeout"] == 57
     with pytest.raises(ValueError):
         judge.handle(req.copy())
     assert judge.handle(dict(req, request_id="two"))["status"] == 429
+    assert judge.handle(dict(final, request_id="final2"))["status"] == 429
+    judge.calls, judge.seconds = 1, 47100
+    assert judge.handle(dict(req, request_id="time"))["status"] == 429
     judge.calls, judge.seconds = 1, 48000
     assert judge.handle(dict(req, request_id="three"))["status"] == 429
 
@@ -305,3 +389,72 @@ def test_ordinary_arbor_keeps_native_tools(setup):
     assert "Inspect" not in tools
     assert "trunk_score" in tools["TreeSetMeta"].input_schema["properties"]
     assert "score" in tools["TreeUpdateNode"].input_schema["properties"]
+
+
+def test_batch_and_lineage(setup, tmp_path, monkeypatch):
+    """A qualifying runner-up must never spend a test call, even after pruning."""
+    from arbor.coordinator.idea_tree import IdeaTree, Node
+    from arbor.coordinator.jtr import Campaign, Measurement
+
+    conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
+    conf.cwd = str(setup)
+    tree = IdeaTree(Node(id="ROOT", parent_id=None))
+    campaign = Campaign(tree, conf, "unused")
+    campaign.incumbent = git(setup, "rev-parse", "HEAD")
+    campaign.dev = Measurement(digest(b"1"), 1, 1)
+    for i, value in enumerate(("1.2", "1.5"), 1):
+        node = Node(id=str(i), parent_id="ROOT", status="done")
+        tree.add_node(node)
+        branch = "idea" + str(i)
+        work = tmp_path / branch
+        git(setup, "worktree", "add", "-q", "-b", branch, str(work))
+        a = campaign.start(node.id, 1, branch, work)
+        (work / POLICY).write_text(value)
+        git(work, "commit", "-qam", "edit")
+        a.last = Measurement(digest(value.encode()), float(value), i + 2)
+        campaign.close(a)
+        campaign.finish(a, True)
+    tree.prune_node("2")
+    assert "top dev" in asyncio.run(campaign.merge("1", "idea1"))
+    assert not campaign.calls
+    campaign.begin_dispatch = True
+    with pytest.raises(RuntimeError, match="wrong commit"):
+        campaign.start("1", 2, "idea2", work, resume=True)
+
+
+def test_final_score_and_retry(setup, monkeypatch):
+    """A noisy final rerun updates reporting without changing the promotion comparator."""
+    from arbor.coordinator.idea_tree import IdeaTree, Node
+    from arbor.coordinator.jtr import Campaign, Measurement
+
+    conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
+    conf.cwd = str(setup)
+    tree = IdeaTree(Node(id="ROOT", parent_id=None))
+    run = Campaign(tree, conf, "unused")
+    git(setup, "switch", "-qc", "trunk")
+    run.incumbent = git(setup, "rev-parse", "HEAD")
+    run.dev = Measurement(digest(b"1"), 1, 1)
+    run.test = Measurement(digest(b"1"), 2, 2)
+    waits = []
+    replies = iter(
+        [
+            dict(status=504),
+            dict(
+                status=200, score=1.93, call=4, policy_sha256=digest(b"1"), output="ok"
+            ),
+        ]
+    )
+
+    async def request(role, split, path, attempt):
+        assert (role, split, path, attempt) == ("final", "test", setup.resolve(), None)
+        return next(replies)
+
+    async def delay(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(run, "request", request)
+    monkeypatch.setattr(asyncio, "sleep", delay)
+    asyncio.run(run.finalize())
+    assert waits == [conf.eval_retry_base_delay]
+    assert tree.meta["test_trunk_score"] == 1.93
+    assert tree.meta["test_incumbent_score"] == run.test.score == 2

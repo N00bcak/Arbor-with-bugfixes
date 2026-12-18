@@ -194,10 +194,15 @@ class Judge:
             raise ValueError("Invalid request binding")
         self.seen.add(rid)
         response = dict(request_id=rid, policy_sha256=sha)
-        if role != "smoke" and (self.calls >= 250 or self.seconds >= 48000):
+        # Leave one complete evaluation for Algorithm 2's final incumbent test.
+        final = role == "final"
+        remaining = 48000 - self.seconds - (0 if final else 900)
+        if role != "smoke" and (
+            self.calls >= (250 if final else 249) or remaining <= 0
+        ):
             self.record("rejected_budget", **req)
             return dict(response, status=429, output="Judge budget exhausted")
-        budget = min(900, 48000 - self.seconds)
+        budget = min(900, remaining)
         if role != "smoke":
             self.calls += 1
             response["call"] = self.calls
