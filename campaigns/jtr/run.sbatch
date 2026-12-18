@@ -26,6 +26,14 @@ case "${JTR_ISOLATION:-bubblewrap}" in
 esac
 # Use the pinned checkout with the existing venv's dependencies. Do not alter
 # the user's editable installation or allow its older checkout into Landlock.
+if [[ "${JTR_PROTOCOL:-heldout}" == dev20-repeat ]]; then
+  echo 'DEV ONLY. All comparisons use the same 20 training queries.'
+  sha256sum --check --quiet workloads.sha256
+  test ! -e judge_holdout
+  test ! -e judge_staging/judge/workloads/final
+elif [[ "${JTR_PROTOCOL:-heldout}" != heldout ]]; then
+  exit 1
+fi
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$ROOT/runtime-home/pkg"
 mkdir -p "$PYTHONPATH"

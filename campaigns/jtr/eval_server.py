@@ -181,11 +181,21 @@ class Judge:
     """Keep admission, budget accounting, immutable snapshots and scores together."""
 
     def __init__(self, root: Path, job: str, seed: str = BASE):
+        self.repeat = os.getenv("JTR_PROTOCOL") == "dev20-repeat"
+        self.roles = {
+            (role, "dev_repeat" if self.repeat and split == "test" else split)
+            for role, split in ROLES
+        }
         self.scripts = {
             "dev": root / "judge_staging/eval_jtr.py",
             "test": root / "judge_holdout/eval_jtr.py",
         }
-        if (
+        if self.repeat:
+            self.scripts = {
+                "dev": self.scripts["dev"],
+                "dev_repeat": self.scripts["dev"],
+            }
+        elif (
             not all(p.is_file() for p in self.scripts.values())
             or self.scripts["dev"].read_bytes() == self.scripts["test"].read_bytes()
         ):
@@ -231,7 +241,7 @@ class Judge:
         sha = hashlib.sha256(policy).hexdigest()
         if (
             rid in self.seen
-            or (role, split) not in ROLES
+            or (role, split) not in self.roles
             or len(policy) > 65536
             or sha != req["policy_sha256"]
             or (role == "baseline" and policy != self.seed)
@@ -307,7 +317,10 @@ class Judge:
                     raise RuntimeError("Judge changed")
                 status, output = evaluate(script, snapshot, budget)
                 if status == 200:
-                    score = json.loads(output.strip().splitlines()[-1])["score"]
+                    payload = json.loads(output.strip().splitlines()[-1])
+                    if self.repeat and payload.get("total") != 20:
+                        raise ValueError("Expected 20 development queries")
+                    score = payload["score"]
                     if type(score) not in (float, int) or not math.isfinite(score):
                         raise ValueError("Missing finite judge score")
                     response["score"] = score

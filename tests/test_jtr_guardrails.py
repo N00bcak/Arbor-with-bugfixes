@@ -72,14 +72,16 @@ def setup(tmp_path, monkeypatch):
         script.parent.mkdir()
         script.write_text(f"""import json, pathlib, sys
 v = float((pathlib.Path(sys.argv[2]) / {POLICY!r}).read_text())
-print(json.dumps(dict(score=v * {scale})))
+print(json.dumps(dict(score=v * {scale},total=20)))
 """)
     return repo
 
 
-def test_campaign(tmp_path, setup, monkeypatch):
+@pytest.mark.parametrize("repeat", [False, True])
+def test_campaign(tmp_path, setup, monkeypatch, repeat):
     """Exercise real worktrees, parallel attempts, retry, merge, Unix transport and audit."""
     repo = setup
+    monkeypatch.setenv("JTR_PROTOCOL", "dev20-repeat" if repeat else "heldout")
     judge = Judge(tmp_path, "101", git(repo, "rev-parse", "HEAD"))
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
     conf.cwd = str(repo)
@@ -228,7 +230,9 @@ def test_campaign(tmp_path, setup, monkeypatch):
         assert (await merge(node_id="1.1", source_branch=a.code_ref)).startswith(
             "Successfully"
         )
-        assert tree.meta["trunk_score"] == 2 and tree.meta["test_trunk_score"] == 4
+        assert tree.meta["trunk_score"] == 2 and tree.meta["test_trunk_score"] == (
+            2 if repeat else 4
+        )
         assert "diff --git" in await tools["Inspect"].execute(node_id="1.1")
         await tools["TreeUpdateNode"].execute(
             node_id="1.2", insight="Small improvement"
@@ -271,6 +275,11 @@ def test_campaign(tmp_path, setup, monkeypatch):
         "evaluations": {},
     }
     rows = list(map(json.loads, judge.ledger.read_text().splitlines()))
+    assert [row["split"] for row in rows[::3]] == (
+        ["dev", "dev_repeat", "dev", "dev", "dev_repeat", "dev_repeat"]
+        if repeat
+        else ["dev", "test", "dev", "dev", "test", "test"]
+    )
     for a, s, r in zip(rows[::3], rows[1::3], rows[2::3]):
         key = str(a["call"])
         sha = s["policy_sha256"]

@@ -5,6 +5,19 @@ runs require both `jtr_guardrails: true` and the private `ARBOR_JTR_SOCKET`.
 Use a fresh checkout. Session restart, plugins and external search are
 disabled here. Executor retries within a session still work.
 
+## Evaluation protocol
+
+By default the comparison uses a separate held-out judge. Set
+`JTR_PROTOCOL=dev20-repeat` explicitly to reproduce the earlier 20/20
+workload. The second baseline, promotion checks and final evaluation
+then use the same 20 development queries, marked `dev_repeat` in the
+ledger and `comparison_split` in tree metadata. In this mode the legacy
+tree fields named `test_*` are repeat scores. No FrontierCS hidden
+evaluation takes place. Stage only judge_staging/ with a dev-only
+manifest and a workloads.sha256 file in the submission root covering
+the manifest and 20 query files. The launcher verifies those hashes
+and rejects a staged hidden workload or second judge.
+
 ## Who can change what
 
 - The coordinator reads tracked source and uses Inspect for history, verified
@@ -43,7 +56,7 @@ Use a clean Arbor checkout with an editable installation in
 a supported sandbox, /bin/bash and /usr/bin/python3.
 The launcher expects the SoCLaaS environment file named in run.sbatch.
 Set ARBOR_SOURCE to the checkout. The submission directory must contain
-logs/, a clean task_repo/ at the pinned seed, and two trusted judge bundles
+logs/, a clean task_repo/ at the pinned seed, and, by default, two trusted judge bundles
 in judge_staging/ and judge_holdout/. Each eval_jtr.py accepts
 `--repo /candidate` and emits a final JSON line with a finite numeric score.
 The bundle is available read-only at /judge. Check dependencies there and

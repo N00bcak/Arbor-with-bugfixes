@@ -1215,9 +1215,11 @@ class CoordinatorOrchestrator:
 
         # Test scores (primary metric)
         if test_baseline is not None or test_trunk is not None:
-            lines.append("\n--- TEST SET (primary) ---")
-            lines.append(f"  Baseline (test): {_fmt_score(test_baseline)}")
-            lines.append(f"  Final (test):    {_fmt_score(test_trunk)}")
+            repeat = self.tree.meta.get("comparison_split") == "dev_repeat"
+            label = "repeat dev" if repeat else "test"
+            lines.append("\n--- REPEAT DEV (same 20 queries) ---" if repeat else "\n--- TEST SET (primary) ---")
+            lines.append(f"  Baseline ({label}): {_fmt_score(test_baseline)}")
+            lines.append(f"  Final ({label}):    {_fmt_score(test_trunk)}")
             if test_baseline is not None and test_trunk is not None:
                 lines.append(f"  Improvement:     {test_trunk - test_baseline:+.1f}%")
 

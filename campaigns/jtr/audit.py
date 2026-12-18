@@ -146,6 +146,12 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
         len(rows) == 3 * final["calls"] and 3 <= final["calls"] <= 250,
         "Call count mismatch",
     )
+    comparison = baseline.get("comparison_split", "test")
+    require(
+        comparison in ("test", "dev_repeat")
+        and tree["meta"].get("comparison_split", "test") == comparison,
+        "Protocol mismatch",
+    )
     scores, admissions, evaluators = {}, {}, {}
     remaining = dict(receipts)
     actions = ledger.with_suffix(".actions.jsonl")
@@ -210,7 +216,8 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
         require(
             role in ("baseline", "executor", "merge", "final")
             and (
-                role == "baseline" or split == ("dev" if role == "executor" else "test")
+                role == "baseline"
+                or split == ("dev" if role == "executor" else comparison)
             ),
             f"Unauthorized split {i}",
         )
@@ -224,17 +231,26 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
                 == result["score"],
                 "Score disagrees with judge output",
             )
+            if comparison == "dev_repeat":
+                require(
+                    json.loads(result["output"].strip().splitlines()[-1])["total"]
+                    == 20,
+                    "Wrong workload size",
+                )
             scores[i] = result["score"]
         admissions[i] = admit
     require(
-        not remaining and evaluators["dev"] != evaluators["test"],
+        not remaining
+        and set(evaluators) == {"dev", comparison}
+        and (evaluators["dev"] == evaluators[comparison])
+        == (comparison == "dev_repeat"),
         "Missing split or ledger row",
     )
     dev, test = baseline["dev"], baseline["test"]
     require(
         admissions[dev]["role"] == admissions[test]["role"] == "baseline"
         and admissions[dev]["split"] == "dev"
-        and admissions[test]["split"] == "test"
+        and admissions[test]["split"] == comparison
         and policy(baseline["commit"])
         == admissions[test]["policy_sha256"]
         == admissions[dev]["policy_sha256"],

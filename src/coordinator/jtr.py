@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import subprocess
 import tempfile
 import uuid
@@ -56,6 +57,9 @@ class Campaign:
         self.tree = tree
         self.root = Path(config.cwd).resolve()
         self.socket = socket
+        self.comparison = (
+            "dev_repeat" if os.getenv("JTR_PROTOCOL") == "dev20-repeat" else "test"
+        )
         self.retries = config.eval_retries
         self.retry_delay = config.eval_retry_base_delay
         self.max_delay = config.eval_retry_max_delay
@@ -161,7 +165,7 @@ class Campaign:
     ) -> tuple[Measurement, str]:
         """Reject malformed and failed results, including printed zero scores on errors."""
         reply = await self.request(role, split, path, attempt)
-        if split == "test":
+        if split == self.comparison:
             for retry in range(self.retries):
                 if reply["status"] not in (502, 503, 504):
                     break
@@ -187,10 +191,11 @@ class Campaign:
             raise RuntimeError("Strict mode requires a clean trunk")
         self.incumbent = git(self.root, "rev-parse", "HEAD")
         self.dev, _ = await self.measure("baseline", "dev", self.root)
-        self.test, _ = await self.measure("baseline", "test", self.root)
+        self.test, _ = await self.measure("baseline", self.comparison, self.root)
         if self.dev.sha != self.test.sha:
             raise RuntimeError("Baseline changed between splits")
         self.tree.meta.update(
+            comparison_split=self.comparison,
             baseline_score=self.dev.score,
             trunk_score=self.dev.score,
             test_baseline_score=self.test.score,
@@ -205,6 +210,7 @@ class Campaign:
             commit=self.incumbent,
             dev=self.dev.call,
             test=self.test.call,
+            comparison_split=self.comparison,
             threshold=self.threshold,
         )
 
@@ -312,11 +318,11 @@ class Campaign:
                     raise RuntimeError("Candidate digest mismatch")
                 self.tested.add(a.last.sha)
                 self.batch.clear()
-                test, _ = await self.measure("merge", "test", checkout, a)
+                test, _ = await self.measure("merge", self.comparison, checkout, a)
             finally:
                 git(self.root, "worktree", "remove", "--force", str(checkout))
         if test.sha != a.last.sha or test.score <= self.test.score:
-            return "Error: held-out evaluation did not improve"
+            return "Error: verification score did not improve"
         if not self.clean():
             raise RuntimeError("Trunk changed during evaluation")
         # Require the proposed merge tree to equal the evaluated commit, even on stale forks.
@@ -356,7 +362,7 @@ class Campaign:
         """Record final test separately so noise cannot retroactively change admission."""
         if self.live or self.broken or not self.clean():
             raise RuntimeError("Incomplete or inconsistent run")
-        final, _ = await self.measure("final", "test", self.root)
+        final, _ = await self.measure("final", self.comparison, self.root)
         self.tree.meta.update(
             test_incumbent_score=self.test.score, test_trunk_score=final.score
         )

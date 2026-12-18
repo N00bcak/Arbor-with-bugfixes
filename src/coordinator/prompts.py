@@ -323,6 +323,7 @@ def _arbor_cycle_protocol_section(config: CoordinatorConfig) -> str:
 
     ideate_body = _ideate_body_section(config)
     if config.jtr_guardrails:
+        check = ("repeat evaluation on the same 20 development queries" if os.getenv("JTR_PROTOCOL")=="dev20-repeat" else "held-out evaluation")
         return f"""# Arbor Cycle Research Protocol
 
 ## Step 0: INIT
@@ -355,7 +356,7 @@ for interpretations and TreePropagate to refresh their ancestors.
 ### Step 5: DECIDE
 Before dispatching a new batch, request GitMergeBranch(source_branch,
 node_id) for the highest dev score if the relative gain reaches
-{config.merge_threshold}%. Only a strict held-out improvement promotes.
+{config.merge_threshold}%. Promotion requires strict improvement on a {check}.
 Arbor updates trunk and metadata. Combine complementary ideas by
 proposing a new leaf on the updated trunk. Prune falsified directions
 with a reason, then return to OBSERVE. Stop for diminishing returns or

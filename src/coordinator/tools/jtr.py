@@ -83,7 +83,7 @@ class Restricted(Tool):
             self.description = {
                 "TreeUpdateNode": "Record interpretation. Scores, results and status are automatic.",
                 "TreeSetMeta": "Record dataset information. Evaluation metadata is locked.",
-                "GitMergeBranch": "Verify an eligible executor on held-out data and promote if better.",
+                "GitMergeBranch": "Verify an eligible executor on the configured comparison split and promote if better.",
             }[self.name]
 
     def deny(self, reason: str) -> str:
