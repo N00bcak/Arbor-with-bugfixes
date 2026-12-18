@@ -24,7 +24,12 @@ case "${JTR_ISOLATION:-bubblewrap}" in
   bubblewrap) command -v bwrap ;;
   *) echo 'Unrecognized isolation backend' >&2; exit 1 ;;
 esac
+# Use the pinned checkout with the existing venv's dependencies. Do not alter
+# the user's editable installation or allow its older checkout into Landlock.
 export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$ROOT/runtime-home/pkg"
+mkdir -p "$PYTHONPATH"
+ln -sT "$SOURCE/src" "$PYTHONPATH/arbor"
 python3 "$CAMPAIGN/check_isolation.py"
 ARBOR_BIN="$HOME/.venvs/arbor/bin/arbor"
 ARBOR_PY="$HOME/.venvs/arbor/bin/python"
@@ -108,7 +113,7 @@ python3 "$CAMPAIGN/landlock_exec.py" \
   --ro /run/systemd/resolve \
   --ro "$HOME/.cache/tiktoken" \
   --ro "$HOME/.venvs/arbor" \
-  --ro "$SOURCE" \
+  --ro "$SOURCE" --ro "$PYTHONPATH" \
   --ro "$CAMPAIGN/config.yaml" \
   --rw "$ROOT/task_repo" \
   --rw "$TMPDIR" \
