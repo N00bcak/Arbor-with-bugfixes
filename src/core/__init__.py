@@ -70,6 +70,8 @@ def resolve_backend(provider: str | None, openai_api: str | None, model: str | N
     backend (prompt caching); everything else uses litellm.
     """
     p = (provider or "auto").lower()
+    if p == "claude-cli":
+        return p
     if p in ("claude", "anthropic"):
         return "anthropic"
     if p in ("anthropic-oauth", "claude-oauth", "claude-pro", "anthropic_oauth"):
@@ -99,6 +101,9 @@ def create_provider(config: AgentConfig) -> LLMProvider:
     """
     backend = resolve_backend(config.provider, config.openai_api, config.model, config.base_url)
 
+    if backend == "claude-cli":
+        from .llm.claude_cli import ClaudeCLIProvider
+        return ClaudeCLIProvider(config.model, config.llm_timeout, config.reasoning_effort)
     if backend == "anthropic":
         from .llm.claude import ClaudeProvider
         return ClaudeProvider(

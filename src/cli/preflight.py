@@ -121,6 +121,13 @@ class PreflightChecker:
     }
 
     def _check_llm(self) -> CheckResult:
+        if self.provider == "claude-cli":
+            from shutil import which
+
+            if which("claude"):
+                return CheckResult("llm", "pass", "Claude Code CLI found")
+            return CheckResult("llm", "fail", "Claude Code CLI not found on PATH")
+
         if self.provider == "openai-oauth":
             return self._check_openai_oauth()
 
