@@ -19,7 +19,12 @@ test -z "$(git -C "$ROOT/task_repo" status --porcelain)"
 test ! -e "$ROOT/task_repo/.arbor"
 test -z "$(git -C "$SOURCE" status --porcelain)"
 git -C "$SOURCE" rev-parse HEAD
-command -v bwrap
+case "${JTR_ISOLATION:-bubblewrap}" in
+  landlock) export JTR_ISOLATION=landlock ;;
+  bubblewrap) command -v bwrap ;;
+  *) echo 'Unrecognized isolation backend' >&2; exit 1 ;;
+esac
+export PYTHONDONTWRITEBYTECODE=1
 python3 "$CAMPAIGN/check_isolation.py"
 ARBOR_BIN="$HOME/.venvs/arbor/bin/arbor"
 ARBOR_PY="$HOME/.venvs/arbor/bin/python"

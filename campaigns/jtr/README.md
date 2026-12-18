@@ -14,8 +14,8 @@ disabled here. Executor retries within a session still work.
 - Executors can use Write and Edit on their branch's
   `2phase_nsa/binary_plan/rewrite_policy.py`. This single-file rule and 64 KiB
   limit belong to this task. They are not generic Arbor rules.
-- Bash and RunTraining run foreground commands in an offline copy at
-  `/work`. Successful commands copy back the policy. Keep helper scripts and
+- Bash and RunTraining run foreground commands in an offline copy in
+  the shell working directory. Successful commands copy back the policy. Keep helper scripts and
   outputs in `results/` to reuse them within that attempt. Other temporary
   files disappear. A failing command does not copy back policy changes.
   Git, the judge, credentials and sibling worktrees are outside that copy.
@@ -40,7 +40,7 @@ one shell command or verify the scientific meaning of an idea.
 
 Use a clean Arbor checkout with an editable installation in
 `~/.venvs/arbor`, Git with merge-tree --write-tree, Linux Landlock,
-Bubblewrap with unprivileged user namespaces, /bin/bash and /usr/bin/python3.
+a supported sandbox, /bin/bash and /usr/bin/python3.
 The launcher expects the SoCLaaS environment file named in run.sbatch.
 Set ARBOR_SOURCE to the checkout. The submission directory must contain
 logs/, a clean task_repo/ at the pinned seed, and two trusted judge bundles
@@ -49,6 +49,16 @@ in judge_staging/ and judge_holdout/. Each eval_jtr.py accepts
 The bundle is available read-only at /judge. Check dependencies there and
 verify data separation independently. Different script hashes alone cannot
 establish that the data are disjoint. Do not substitute dev for held-out.
+
+Choose one sandbox explicitly for the compute node. The default uses
+Bubblewrap with unprivileged namespaces. On NUS x86-64 set
+`JTR_ISOLATION=landlock` for both preflight and submission. This mode
+requires Linux Landlock ABI 3 or later and libseccomp.so.2. It permits
+in-place policy writes and scratch files. System calls for networking,
+changing permissions and detaching processes are denied. Landlock
+restricts data access but may expose metadata such as path existence.
+Use relative paths. Stage self-contained judge directories and copy query
+contents with shutil.copyfile so the judge needs no chmod permission.
 
 Run `python3 campaigns/jtr/check_isolation.py` on the target Linux system.
 The launcher repeats this before model access. No isolation fallback exists.

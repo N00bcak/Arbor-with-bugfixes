@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import tempfile
+import os
 
 from eval_server import POLICY, evaluate, read_policy, smoke
 
@@ -15,9 +16,39 @@ def check() -> None:
         (work / POLICY).parent.mkdir(parents=True)
         (work / POLICY).write_text("value = 1\n")
         (work / "README.md").write_text("protected")
+        sibling = root / "sibling"
+        sibling.write_text("private")
+        secret = root / "judge-secret"
+        secret.write_text("private")
+        if os.getenv("JTR_ISOLATION") == "landlock":
+            # Landlock restricts reads and writes, not the visibility of path metadata.
+            check_host = f"""python3 - <<'PROBE'
+import socket,os
+for path in ({str(sibling)!r},{str(secret)!r},"/proc/self/environ"):
+    for mode in ("rb","ab"):
+        try:
+            open(path,mode)
+        except PermissionError:
+            continue
+        raise RuntimeError("host file accessible")
+for kind in (socket.AF_UNIX,socket.AF_INET):
+    try:
+        socket.socket(kind)
+    except PermissionError:
+        continue
+    raise RuntimeError("sockets allowed")
+try:
+    os.setsid()
+except PermissionError:
+    pass
+else:
+    raise RuntimeError("detached session")
+PROBE"""
+        else:
+            check_host = f"test ! -e '{root}/scratch'"
         command = f"""set -eu
 test ! -e .git
-test ! -e '{root}/scratch'
+{check_host}
 test ! -e /judge
 test -z "${{ARBOR_JTR_SOCKET:-}}"
 if echo changed >README.md 2>/dev/null; then exit 21; fi
@@ -46,6 +77,18 @@ echo sentinel >results/test
             f"assert (pathlib.Path(sys.argv[2]) / {POLICY!r}).read_text() == 'value = 2\\n'\n"
             "print('verified')\n"
         )
+        if os.getenv("JTR_ISOLATION") == "landlock":
+            script.write_text(
+                script.read_text()
+                + f"""
+for path, mode in [({str(sibling)!r}, "rb"), ({str(work / POLICY)!r},"ab")]:
+    try:
+        open(path,mode)
+    except PermissionError:
+        continue
+    raise RuntimeError("judge boundary failed")
+"""
+            )
         status, out = evaluate(script, work, 15)
         if status != 200 or out.strip() != "verified":
             raise RuntimeError(f"Judge snapshot failed: {out}")

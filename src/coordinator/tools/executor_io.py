@@ -111,7 +111,7 @@ def _build_executor_prompt(
     parts = [
         f"## Codebase\n\nWorking directory: {worktree_path}",
         (
-            "Use relative file paths. Shell commands see an isolated copy at /work. "
+            "Use relative file paths. Shell commands see an isolated copy in the shell working directory. "
             "Arbor manages Git. Use Evaluate for dev measurements on this attempt."
             if guarded else
             "## Git Isolation\n\n"

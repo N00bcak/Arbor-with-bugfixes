@@ -400,7 +400,7 @@ async def _build_and_run_executor_agent(
             tools = restrict(tools, guard, guard.live[node_id])
             system_prompt += (
                 "\nGuarded JTR: Edit, Write, Bash and RunTraining can change the policy. Shell tests use an offline, "
-                "writable policy copy in /work. Successful shell edits and results/ persist per attempt. Use Evaluate "
+                "writable policy copy in the shell working directory. Successful shell edits and results/ persist per attempt. Use Evaluate "
                 "for each dev measurement. The runtime commits automatically. No direct Git, "
                 "network, eval.sh or sibling branch access."
             )

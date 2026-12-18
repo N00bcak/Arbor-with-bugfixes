@@ -39,6 +39,11 @@ def run(argv: list[str], timeout: float, directory: Path) -> tuple[int, str]:
         )
         try:
             rc = proc.wait(timeout=timeout)
+            # A successful shell can still leave background processes.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
@@ -81,6 +86,15 @@ def sandbox() -> list[str]:
 
 def smoke(snapshot: Path, command: str, scratch: Path, timeout: int) -> tuple[int, str]:
     """Keep only the assigned policy and private scratch writable during executor commands."""
+    if os.getenv("JTR_ISOLATION") == "landlock":
+        link = snapshot / "results"
+        link.symlink_to(scratch.resolve(), target_is_directory=True)
+        try:
+            return confined(
+                "shell", snapshot, scratch, ["/bin/bash", "-c", command], timeout
+            )
+        finally:
+            link.unlink()
     argv = sandbox() + ["--bind", str(snapshot), "/work"]
     for f in snapshot.rglob("*"):
         if f.is_file() and str(f.relative_to(snapshot)) != POLICY:
@@ -111,8 +125,40 @@ def read_policy(snapshot: Path) -> bytes:
     return target.read_bytes()
 
 
+def confined(role, snapshot, extra, command, timeout):
+    """Launch the trusted NUS wrapper with private temporary storage."""
+    with tempfile.TemporaryDirectory() as private:
+        return run(
+            [
+                "/usr/bin/python3",
+                "-B",
+                str(Path(__file__).with_name("confine.py").resolve()),
+                role,
+                str(snapshot.resolve()),
+                private,
+                str(extra.resolve()),
+                *command,
+            ],
+            timeout,
+            snapshot,
+        )
+
+
 def evaluate(script: Path, snapshot: Path, budget: float) -> tuple[int, str]:
     """Hide the service, other split, task Git state and ledger from judge subprocesses."""
+    if os.getenv("JTR_ISOLATION") == "landlock":
+        return confined(
+            "judge",
+            snapshot,
+            script.parent,
+            [
+                "/usr/bin/python3",
+                str(script.resolve()),
+                "--repo",
+                str(snapshot.resolve()),
+            ],
+            budget,
+        )
     argv = sandbox() + [
         "--ro-bind",
         str(script.parent),
@@ -318,6 +364,8 @@ if __name__ == "__main__":
         raise RuntimeError("Private run directory required")
     judge = Judge(Path(os.environ["JTR_ROOT"]), os.environ["SLURM_JOB_ID"])
     with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / POLICY).parent.mkdir(parents=True)
+        (Path(tmp) / POLICY).write_bytes(judge.seed)
         if smoke(Path(tmp).resolve(), "true", judge.scratch, 10)[0] != 200:
             raise RuntimeError("Executor sandbox unavailable")
     with socketserver.UnixStreamServer(str(address), Handler) as server:

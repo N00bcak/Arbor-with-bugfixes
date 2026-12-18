@@ -33,7 +33,7 @@ class Restricted(Tool):
         if self.name in ("Bash", "RunTraining"):
             self.description = (
                 "Run a local smoke test in a disposable offline snapshot. "
-                "Writable policy in /work, persistent scratch in results/. No Git. Successful commands save policy edits. "
+                "Writable policy in current directory, persistent scratch in results/. No Git. Successful commands save policy edits. "
                 "Use Edit/Write for changes and Evaluate for dev scores."
             )
             self.input_schema = {
