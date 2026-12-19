@@ -83,3 +83,33 @@ def test_stop_final_score_falls_back_to_trunk() -> None:
     out = _react_convergence(_FakeDetector(), tree, _cfg, "R", _signal("stop"))
     assert "INTERVENTION[stop]" in out
     assert tree.bus.events[0][1]["final_score"] == 7.5
+
+
+def test_jtr_keeps_plateau_feedback_without_stop(tmp_path):
+    from pathlib import Path
+
+    from arbor.coordinator.convergence import ConvergenceConfig, ConvergenceDetector
+    from arbor.core.config_resolve import resolve_config
+
+    path = Path(__file__).resolve().parents[1] / "campaigns/jtr/config.yaml"
+    cfg = resolve_config(yaml_path=str(path), role="coordinator")
+    cfg.workspace_dir = str(tmp_path)
+    assert cfg.convergence.stop_after is None
+    tree = _tree_with_bus(trunk_score=10.0)
+    detector = ConvergenceDetector(tree, cfg.convergence)
+    ordinary = ConvergenceDetector(tree, ConvergenceConfig())
+    for i in range(1, 21):
+        tree.add_node(Node(id=str(i), parent_id="ROOT", depth=1, status="done", score=9.0))
+        signal = detector.on_experiment_complete(str(i))
+        native = ordinary.on_experiment_complete(str(i))
+        if i < 4:
+            assert signal is None
+            continue
+        assert signal.consecutive_non_improving == i
+        assert signal.level == ("warn" if i == 4 else "paradigm_shift")
+        assert native.level == ("stop" if i >= 8 else signal.level)
+        result = _react_convergence(detector, tree, cfg, "RESULT", signal)
+        assert "STOP RECOMMENDED" not in result
+        assert "CONVERGENCE" in result
+    assert not (tmp_path / ".convergence_stop").exists()
+    assert all(event != CONVERGENCE_REACHED for event, _ in tree.bus.events)

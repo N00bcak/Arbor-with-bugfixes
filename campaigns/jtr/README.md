@@ -131,3 +131,11 @@ Read guard.budget for each scope and guard.provider_wait for exclusions.
 Proxy logs record elapsed time, final connection and response-header
 latency in seconds. Header latency includes generation for non-streaming
 responses. It cannot distinguish queue time from inference.
+
+## Convergence in the JTR campaign
+
+Setting `convergence.stop_after: null` disables the stop recommendation,
+the associated signal file and the convergence-reached event. Earlier
+warnings and the requirement to try a different approach remain active.
+The coordinator can still finalize voluntarily. Unconfigured Arbor retains
+the published threshold of eight consecutive non-improvements.

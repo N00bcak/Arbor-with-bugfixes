@@ -35,6 +35,7 @@ search:
 
 convergence:
   enabled: true
+  stop_after: null
 
 ui:
   interaction_mode: auto

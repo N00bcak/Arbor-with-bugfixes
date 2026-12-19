@@ -38,7 +38,7 @@ class ConvergenceConfig(BaseModel):
     # Escalation thresholds (consecutive non-improving experiments)
     warn_after: int = 3
     force_after: int = 5
-    stop_after: int = 8
+    stop_after: int | None = 8  # None keeps the earlier interventions active
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ConvergenceConfig:
@@ -110,7 +110,7 @@ class ConvergenceDetector:
 
         # Determine escalation level
         n = self._state.consecutive_non_improving
-        if n >= self._config.stop_after:
+        if self._config.stop_after is not None and n >= self._config.stop_after:
             level: Literal["warn", "paradigm_shift", "stop"] = "stop"
         elif n >= self._config.force_after:
             level = "paradigm_shift"
