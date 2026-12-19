@@ -117,39 +117,88 @@ class Campaign:
                 policy_sha256=digest(policy),
                 commit=git(path, "rev-parse", "HEAD"),
             )
-            self.event("request", **info)
             payload = dict(
                 info, policy=policy.decode(), command=command, timeout_seconds=timeout
             )
+            # Cancellation while queued or connecting must never submit a request.
             try:
-                return await self.exchange(payload, info)
-            except BaseException:
+                reader, writer = await asyncio.open_unix_connection(
+                    self.socket, limit=1_000_000
+                )
+            except Exception:
                 self.broken = True
                 raise
+            cancelled = None
+            try:
+                self.event("request", **info)
+                writer.write(json.dumps(payload).encode() + b"\n")
+                if role not in ("executor", "smoke"):
+                    return await self.receive(reader, writer, info)
 
-    async def exchange(self, payload: dict, info: dict) -> dict:
-        """Correlate each signed-off snapshot with exactly one recorded receipt."""
+                # Once sent, the judge owns this ledger entry. Keep the lock
+                # until its receipt is validated, even across repeated cancels.
+                # asyncio.wait does not cancel the independent reader task.
+                receipt = asyncio.create_task(self.receive(reader, writer, info))
+                while not receipt.done():
+                    try:
+                        await asyncio.wait({receipt})
+                    except asyncio.CancelledError as exc:
+                        if cancelled is None:
+                            cancelled = exc
+                            self.event("drain", **info)
+                response = receipt.result()
+            except BaseException as error:
+                self.broken = True
+                if cancelled is not None:
+                    raise cancelled from error
+                raise
+            finally:
+                if not writer.is_closing():
+                    writer.close()
+            # Never return a late score or shell edit to the expired agent.
+            if cancelled is not None:
+                raise cancelled
+            return response
+
+    async def receive(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, info: dict
+    ) -> dict:
+        """Validate and journal one response within the original transport limit."""
         token = info["request_id"]
         role = info["role"]
-        reader, writer = await asyncio.open_unix_connection(
-            self.socket, limit=1_000_000
-        )
-        try:
-            writer.write(json.dumps(payload).encode() + b"\n")
+
+        async def read_reply():
             await writer.drain()
-            response = json.loads(await asyncio.wait_for(reader.readline(), 930))
-        finally:
+            response = json.loads(await reader.readline())
             writer.close()
             await writer.wait_closed()
+            return response
+
+        response = await asyncio.wait_for(read_reply(), 930)
         if (
             response["request_id"] != token
             or response["policy_sha256"] != info["policy_sha256"]
         ):
             raise RuntimeError("Mismatched judge receipt")
-        if role != "smoke" and response.get("call") is not None:
-            if response["call"] != len(self.calls) + 1:
+        # Validate even if the caller has expired and will discard the output.
+        if response["status"] == 200:
+            if role == "smoke":
+                updated = response["updated"].encode()
+                if len(updated) > 65536 or digest(updated) != response["after"]:
+                    raise RuntimeError("Invalid shell edit receipt")
+            else:
+                score = response.get("score")
+                if type(score) not in (float, int) or not math.isfinite(score):
+                    raise RuntimeError("Invalid judge score")
+        if role != "smoke" and response["status"] != 429:
+            if (
+                type(response.get("call")) is not int
+                or response["call"] != len(self.calls) + 1
+            ):
                 raise RuntimeError("Missing or duplicate judge call")
             self.calls.append(response["call"])
+        elif response.get("call") is not None:
+            raise RuntimeError("Unexpected judge call")
         self.event(
             "receipt",
             **info,

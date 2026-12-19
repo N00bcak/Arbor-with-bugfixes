@@ -359,7 +359,12 @@ class Handler(socketserver.StreamRequestHandler):
         """Refuse oversized, malformed or duplicate envelopes."""
         self.request.settimeout(10)
         try:
-            data = json.loads(self.rfile.readline(600000))
+            envelope = self.rfile.readline(600000)
+            if not envelope:
+                # An executor can expire during connect, before sending any bytes.
+                print("Judge connection closed before request", flush=True)
+                return
+            data = json.loads(envelope)
             result = self.server.judge.handle(data)
         except (TypeError, ValueError, KeyError, AttributeError):
             self.server.judge.record("rejected_policy", reason="invalid envelope")

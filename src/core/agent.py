@@ -733,6 +733,18 @@ class Agent:
                 "node_id": self.config.node_id,
             })
             return ToolResultBlock(tool_use_id=tc.id, content=output)
+        except asyncio.CancelledError:
+            # A judge receipt may exist even though the agent never got the result.
+            self._emit_event("tool.end", {
+                "name": tc.name,
+                "ok": False,
+                "cancelled": True,
+                "duration": round(time.monotonic() - t0, 3),
+                "output_preview": "Cancelled before result delivery",
+                "agent": self.config.agent_label,
+                "node_id": self.config.node_id,
+            })
+            raise
         except Exception as e:
             error_msg = f"Tool execution error: {type(e).__name__}: {e}"
             log.error("Tool %s failed: %s", tc.name, error_msg)

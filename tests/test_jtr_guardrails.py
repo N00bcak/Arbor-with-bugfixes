@@ -78,8 +78,8 @@ print(json.dumps(dict(score=v * {scale},total=20)))
     return repo
 
 
-@pytest.mark.parametrize("repeat", [False, True])
-def test_campaign(tmp_path, setup, monkeypatch, repeat):
+@pytest.mark.parametrize("repeat,late", [(False, False), (True, False), (True, True)])
+def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
     """Exercise real worktrees, parallel attempts, retry, merge, Unix transport and audit."""
     repo = setup
     monkeypatch.setenv("JTR_JOB_END", str(int(time.time()) + 57600))
@@ -125,6 +125,22 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat):
                 await tools["Read"].execute(file_path=str(repo / POLICY))
             assert (await tools["Evaluate"].execute(split="test")).startswith("Error")
             if a.node == "1.2" and a.number == 1:
+                if late:
+                    # Force the deadline on the first yield after sending the request.
+                    async with asyncio.timeout(None) as deadline:
+
+                        def expire(event):
+                            if event.data.get("node_id") == a.node:
+                                deadline.reschedule(0)
+
+                        bus.on("guard.request", expire)
+                        try:
+                            await agent._execute_tools(
+                                [ToolCall("late", "Evaluate", {})]
+                            )
+                            pytest.fail("Expired agent continued after Evaluate")
+                        finally:
+                            bus.off("guard.request", expire)
                 return "Could not score"
             v = "1.01" if a.node == "1.2" else "2"
             if a.node == "1.1":
@@ -273,7 +289,26 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat):
         if e["data"].get("agent") == "sub:1.1:nested"
         and e["data"].get("name") == "Write"
     ] == ["tool.start", "tool.end"]
-    assert audit(tmp_path, "101") == 6
+    expected_calls = 7 if late else 6
+    if late:
+        attempt = [e for e in events if e["data"].get("node_id") == "1.2"]
+        (drain,) = [e for e in attempt if e["type"] == "guard.drain"]
+        rid = drain["data"]["request_id"]
+        assert [e["type"] for e in attempt if e["data"].get("request_id") == rid] == [
+            "guard.request",
+            "guard.drain",
+            "guard.receipt",
+        ]
+        assert any(
+            e["type"] == "tool.end"
+            and e["data"].get("cancelled")
+            and e["data"]["name"] == "Evaluate"
+            for e in attempt
+        )
+        assert not any(
+            e["type"] == "guard.verified" and e["data"]["attempt"] == 1 for e in attempt
+        )
+    assert audit(tmp_path, "101") == expected_calls
     assert git(repo, "show", f"trunk:{POLICY}") == "2"
     graph = tmp_path / "graph.json"
     export = {
@@ -282,10 +317,9 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat):
         "evaluations": {},
     }
     rows = list(map(json.loads, judge.ledger.read_text().splitlines()))
+    comparison = "dev_repeat" if repeat else "test"
     assert [row["split"] for row in rows[::3]] == (
-        ["dev", "dev_repeat", "dev", "dev", "dev_repeat", "dev_repeat"]
-        if repeat
-        else ["dev", "test", "dev", "dev", "test", "test"]
+        ["dev", comparison] + ["dev"] * (3 if late else 2) + [comparison, comparison]
     )
     for a, s, r in zip(rows[::3], rows[1::3], rows[2::3]):
         key = str(a["call"])
@@ -311,7 +345,7 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat):
             "metrics": {"primary": r["score"]},
         }
     graph.write_text(json.dumps(export))
-    assert audit(tmp_path, "101", graph) == 6
+    assert audit(tmp_path, "101", graph) == expected_calls
     export["evaluations"]["6"]["metadata"]["status"] = 422
     graph.write_text(json.dumps(export))
     with pytest.raises(ValueError, match="Wrong graph"):
@@ -350,7 +384,7 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat):
     with pytest.raises(ValueError, match="Missing lifecycle"):
         audit(tmp_path, "101")
     journal.write_bytes(clean)
-    assert audit(tmp_path, "101") == 6
+    assert audit(tmp_path, "101") == expected_calls
 
 
 def test_reject_development_only(tmp_path, setup):
@@ -474,3 +508,115 @@ def test_final_score_and_retry(setup, monkeypatch):
     assert waits == [conf.eval_retry_base_delay]
     assert tree.meta["test_trunk_score"] == 1.93
     assert tree.meta["test_incumbent_score"] == run.test.score == 2
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["none", "eof", "request_id", "policy_sha256", "call", "score", "smoke", "after"],
+)
+def test_cancelled_receipt(setup, monkeypatch, fault):
+    """Delay the judge until two cancellations and a queued sibling timeout."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from arbor.coordinator.jtr import Attempt, Campaign
+    from arbor.coordinator.tools.jtr import Evaluate, Restricted
+    from arbor.core.tools.bash import BashTool
+
+    async def exercise():
+        events = []
+        sent = asyncio.Event()
+        drain = asyncio.Event()
+
+        def record(name, data):
+            events.append(name)
+            if name == "guard.drain":
+                drain.set()
+
+        config = resolve_config(yaml_path=str(CONFIG), role="coordinator")
+        config.cwd = str(setup)
+        run = Campaign(
+            SimpleNamespace(bus=SimpleNamespace(emit=record)), config, "test"
+        )
+        a, sibling = (Attempt(n, 1, "main", setup, "seed") for n in ("1", "2"))
+        run.live = {a.node: a, sibling.node: sibling}
+        reader = asyncio.StreamReader()
+        writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+        writer.write.side_effect = lambda _: sent.set()
+        connect = AsyncMock(return_value=(reader, writer))
+        monkeypatch.setattr(asyncio, "open_unix_connection", connect)
+        smoke = fault in ("smoke", "after")
+        if smoke:
+            tool = Restricted(BashTool(cwd=str(setup)), run, a)
+            task = asyncio.create_task(tool.execute(command="echo test"))
+        else:
+            task = asyncio.create_task(Evaluate(run, a).execute())
+        await sent.wait()
+        task.cancel()
+        await drain.wait()
+        task.cancel()
+        queued = asyncio.create_task(Evaluate(run, sibling).execute())
+        await asyncio.sleep(0)
+        assert run.lock.locked() and not task.done() and not queued.done()
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        connect.assert_awaited_once()
+        req = json.loads(writer.write.call_args.args[0])
+        reply = dict(
+            request_id=req["request_id"],
+            policy_sha256=req["policy_sha256"],
+            status=200,
+            output="ok",
+        )
+        if smoke:
+            reply.update(updated="2", after=digest(b"2"))
+        else:
+            reply.update(call=1, score=2)
+        if fault in ("request_id", "policy_sha256", "after"):
+            reply[fault] = "wrong"
+        elif fault in ("call", "score"):
+            del reply[fault]
+        if fault == "eof":
+            reader.feed_eof()
+        else:
+            reader.feed_data(json.dumps(reply).encode() + b"\n")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert a.last is None and (setup / POLICY).read_text() == "1"
+        assert not run.lock.locked()
+        assert events[:2] == ["guard.request", "guard.drain"]
+        if fault in ("none", "smoke"):
+            assert not run.broken and events[2:] == ["guard.receipt"]
+            assert run.calls == ([] if smoke else [1])
+        else:
+            assert run.broken and not run.calls and len(events) == 2
+            with pytest.raises(RuntimeError, match="Run integrity lost"):
+                await run.request("executor", "dev", setup, sibling)
+            connect.assert_awaited_once()
+
+    asyncio.run(asyncio.wait_for(exercise(), 5))
+
+
+@pytest.mark.parametrize("data", [b"", b"\n", b"{", b"{}\n"])
+def test_judge_disconnect_before_send(data):
+    """Only an EOF with zero bytes can close without a rejection record."""
+    import socket
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    judge = Mock()
+    judge.handle.side_effect = ValueError("invalid")
+    client, server = socket.socketpair()
+    with client, server:
+        client.sendall(data)
+        client.shutdown(socket.SHUT_WR)
+        Handler(server, None, SimpleNamespace(judge=judge))
+        if data:
+            judge.record.assert_called_once_with(
+                "rejected_policy", reason="invalid envelope"
+            )
+            assert json.loads(client.recv(1024)) == {"status": 403}
+        else:
+            judge.handle.assert_not_called()
+            judge.record.assert_not_called()

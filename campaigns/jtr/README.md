@@ -139,3 +139,18 @@ the associated signal file and the convergence-reached event. Earlier
 warnings and the requirement to try a different approach remain active.
 The coordinator can still finalize voluntarily. Unconfigured Arbor retains
 the published threshold of eight consecutive non-improvements.
+
+## Executor timeout during a judge call
+
+A waiting executor can time out before sending a request. Once the request
+is sent, the harness retains the judge lock and waits for its receipt within
+the existing 930-second transport limit. A cancellation records
+`guard.drain`. The harness validates the receipt and counts the judge call
+before propagating cancellation. A late result cannot score the expired
+attempt, apply a shell edit or trigger another agent turn. A missing or
+inconsistent receipt still invalidates the run.
+
+The executor budget event includes time spent finishing the receipt.
+Use the timestamps of `guard.drain` and the matching `guard.receipt` to
+identify that interval. It counts toward elapsed research time. Provider
+failure credits and the Slurm deadline are unchanged.

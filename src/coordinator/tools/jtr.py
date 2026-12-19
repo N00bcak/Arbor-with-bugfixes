@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.tools.base import Tool
-from ..jtr import POLICY, Attempt, Campaign, git, digest
+from ..jtr import POLICY, Attempt, Campaign, git
 
 
 class Restricted(Tool):
@@ -147,9 +147,6 @@ class Restricted(Tool):
             )
             if result["status"] == 200:
                 updated = result["updated"].encode()
-                if len(updated) > 65536 or digest(updated) != result["after"]:
-                    run.broken = True
-                    raise RuntimeError("Invalid shell edit receipt")
                 if result["after"] != result["policy_sha256"]:
                     (a.path / POLICY).write_bytes(updated)
                     git(a.path, "add", "--", POLICY)
