@@ -435,6 +435,7 @@ class CoordinatorConfig(ProxyModel):
     max_retries: int = 3
 
     # ── Evaluation ───────────────────────────────────────────────────
+    jtr_exclude_failed_waits: bool = False
     jtr_guardrails: bool = False  # requires the private JTR judge and fresh trunk
     merge_threshold: float = 5.0  # soft guideline for the LLM
     eval_retries: int = 1  # extra B_test attempts after a transient failure

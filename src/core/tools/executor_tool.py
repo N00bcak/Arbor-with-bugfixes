@@ -9,6 +9,7 @@ import asyncio
 import logging
 from typing import Any, TYPE_CHECKING
 
+from ..research_time import executor_run
 from .base import Tool
 
 if TYPE_CHECKING:
@@ -123,9 +124,8 @@ class ExecutorTool(Tool):
         )
 
         try:
-            result = await asyncio.wait_for(
-                child_agent.run(prompt),
-                timeout=self._parent.config.nested_executor_timeout,
+            result = await executor_run(
+                child_agent.run, prompt, self._parent.config.nested_executor_timeout,
             )
         except asyncio.TimeoutError:
             result = f"[Sub-agent timed out after {self._parent.config.nested_executor_timeout}s]"

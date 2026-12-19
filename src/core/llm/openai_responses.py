@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -13,6 +14,7 @@ from typing import Any
 import tiktoken
 from openai import AsyncOpenAI
 
+from ..research_time import provider_wait, request_started, response_received
 from .base import (
     ContentBlock,
     LLMProvider,
@@ -53,7 +55,15 @@ class OpenAIResponsesProvider(LLMProvider):
         self.reasoning_summary = reasoning_summary
         self.text_verbosity = text_verbosity
         self.parallel_tool_calls = parallel_tool_calls
+        self._jtr = bool(os.getenv("ARBOR_JTR_SOCKET"))
+        options = {}
+        if self._jtr:
+            from openai import DefaultAsyncHttpxClient
+            options["http_client"] = DefaultAsyncHttpxClient(
+                event_hooks={"request": [request_started], "response": [response_received]},
+            )
         self._client = AsyncOpenAI(
+            **options,
             api_key=api_key or os.environ.get("OPENAI_API_KEY", "dummy"),
             base_url=base_url,
             max_retries=max_retries,
@@ -75,7 +85,11 @@ class OpenAIResponsesProvider(LLMProvider):
         params = self._build_request_params(
             system=system, messages=messages, tools=tools, max_tokens=max_tokens,
         )
-        raw = await self._client.responses.create(**params)
+        with provider_wait():
+            raw = await self._client.responses.create(**params)
+        if self._jtr:
+            # Apply any expired deadline before acting on a late success.
+            await asyncio.sleep(0)
         return self._parse_response(raw)
 
     def _build_request_params(

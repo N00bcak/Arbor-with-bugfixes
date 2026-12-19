@@ -7,6 +7,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import time
 
 import pytest
 
@@ -81,6 +82,7 @@ print(json.dumps(dict(score=v * {scale},total=20)))
 def test_campaign(tmp_path, setup, monkeypatch, repeat):
     """Exercise real worktrees, parallel attempts, retry, merge, Unix transport and audit."""
     repo = setup
+    monkeypatch.setenv("JTR_JOB_END", str(int(time.time()) + 57600))
     monkeypatch.setenv("JTR_PROTOCOL", "dev20-repeat" if repeat else "heldout")
     judge = Judge(tmp_path, "101", git(repo, "rev-parse", "HEAD"))
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
@@ -260,6 +262,11 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat):
                 log.close()
     assert len(expired) == 3
     events = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
+    budgets = [e["data"] for e in events if e["type"] == "guard.budget"]
+    assert budgets[-1]["scope"] == "coordinator"
+    assert budgets[-1]["limit_seconds"] == 45360
+    assert sum(b["limit_seconds"] == 2400 for b in budgets) == 3
+    assert all(b["elapsed_seconds"] == b["charged_seconds"] for b in budgets)
     assert [
         e["type"]
         for e in events

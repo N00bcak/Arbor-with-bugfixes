@@ -93,6 +93,9 @@ class RequestState:
     started: float = field(default_factory=time.monotonic)
     retry_count: int = 0
     held_seconds: float = 0.0
+    retry_seconds: float = 0.0
+    connect_seconds: float | None = None
+    header_seconds: float | None = None
     upstream_statuses: list[int] = field(default_factory=list)
     outcome: str = "in_progress"
     client_cancelled: bool = False
@@ -126,6 +129,10 @@ class RequestState:
             "request_id": self.request_id,
             "client_request_id": self.client_request_id,
             "path": self.path,
+            "elapsed_seconds": end - self.started,
+            "retry_seconds": self.retry_seconds,
+            "connect_seconds": self.connect_seconds,
+            "header_seconds": self.header_seconds,
             "held_seconds": round(self.held_seconds, 6),
             "retry_count": self.retry_count,
             "upstream_statuses": self.upstream_statuses,
@@ -669,6 +676,8 @@ class EndpointProxy:
                 await self.wait_for_gate(state, outage)
                 if disconnected.is_set():
                     raise ClientGone()
+                connected_at = time.monotonic()
+                state.connect_seconds = state.header_seconds = None
                 upstream_reader, upstream_writer = await self.connection_factory(
                     self.upstream.host,
                     self.upstream.port,
@@ -676,9 +685,13 @@ class EndpointProxy:
                     server_hostname=self.upstream.host if self.upstream.tls_context else None,
                     limit=MAX_HEADER_BYTES,
                 )
+                state.connect_seconds = time.monotonic() - connected_at
                 await self.wait_for_gate(state, outage)
                 if disconnected.is_set():
                     raise ClientGone()
+                sent = time.monotonic()
+                state.retry_seconds = (sent - state.started - state.connect_seconds
+                                       if state.retry_count else state.held_seconds)
                 upstream_writer.write(serialize_request(request, self.upstream))
                 await upstream_writer.drain()
                 while True:
@@ -688,6 +701,7 @@ class EndpointProxy:
                     state.upstream_statuses.append(response.status)
                     if 100 <= response.status < 200 and response.status != 101:
                         continue
+                    state.header_seconds = time.monotonic() - sent
                     if response.status in (429, 503):
                         self.start_retry_budget(outage)
                         retry_status = response.status
@@ -796,7 +810,10 @@ async def relay_response(
     state: "RequestState | None" = None,
 ) -> None:
     note = state.note_relayed if state is not None else (lambda _chunk: None)
-    headers = filtered_response_headers(response)
+    headers = [(k,v) for k,v in filtered_response_headers(response)
+               if k.lower() != "x-arbor-retry-seconds"]
+    if state and state.retry_seconds >= 0.001:
+        headers.append(("X-Arbor-Retry-Seconds", str(state.retry_seconds)))
     body_length = response.body_length
     content_length = body_length
     use_chunked = response.chunked or body_length is None

@@ -1,6 +1,8 @@
 """Exercise the installed Arbor provider with synthetic loopback responses."""
 import asyncio
 import json
+import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -8,6 +10,27 @@ import test_proxy
 
 
 class ArborProviderTest(test_proxy.CampaignProxyTest):
+    async def test_sdk_retry(self):
+        from arbor.core.llm.openai_responses import OpenAIResponsesProvider
+        from arbor.core.research_time import research_run
+
+        self.replies = [test_proxy.response(502), test_proxy.response(200, b"{}")]
+        events = []
+        with patch.dict(os.environ, {
+            "ARBOR_JTR_SOCKET": "test", "JTR_JOB_END": str(int(time.time()+600)),
+        }):
+            provider = OpenAIResponsesProvider(model="x-test-2", api_key="local-test",
+                base_url=f"http://127.0.0.1:{self.port}/v1", max_retries=1, timeout=5)
+            self.addAsyncCleanup(provider._client.close)
+            async def ask(_):
+                return await provider.create(system="test", messages=[{"role":"user","content":"x"}])
+            with patch.object(provider, "_parse_response", return_value="ok"):
+                self.assertEqual(await research_run(ask, None, 6, 0,
+                    lambda name, **data: events.append((name,data))), "ok")
+        self.assertEqual(len(self.requests), 2)
+        self.assertGreater(events[-1][1]["excluded_seconds"], .3)
+        self.assertGreater(events[-1][1]["charged_seconds"], 0)
+
     async def test_arbor_provider_recovers(self):
         from arbor.core.llm.openai_responses import OpenAIResponsesProvider
         from openai import AsyncOpenAI
@@ -40,13 +63,23 @@ class ArborProviderTest(test_proxy.CampaignProxyTest):
             original_init(client, *args, **kwargs)
             clients.append(client)
 
-        with patch.object(AsyncOpenAI, "__init__", initialize):
+        from arbor.core.research_time import research_run
+        events = []
+        with patch.object(AsyncOpenAI, "__init__", initialize), patch.dict(os.environ, {
+            "ARBOR_JTR_SOCKET": "test", "JTR_JOB_END": str(int(time.time()+600)),
+        }):
             try:
                 provider = OpenAIResponsesProvider(model="x-test-2", api_key="local-test",
                     base_url=f"http://127.0.0.1:{self.port}/v1", reasoning_effort="medium", timeout=5)
-                reply = await asyncio.wait_for(provider.create(system="Reply with READY.",
-                    messages=[{"role": "user", "content": "Reply with READY."}],
-                    max_tokens=65536), timeout=6)
+                async def ask(_):
+                    return await provider.create(system="Reply with READY.",
+                        messages=[{"role": "user", "content": "Reply with READY."}],
+                        max_tokens=65536)
+                reply = await research_run(ask, None, 6, 0, lambda name, **data: events.append((name,data)))
+                self.assertGreaterEqual(events[-1][1]["excluded_seconds"], 0.04)
+                self.assertGreater(events[-1][1]["charged_seconds"], 0)
+                self.assertAlmostEqual(events[-1][1]["excluded_seconds"],
+                                       self.events("finished")[0]["retry_seconds"])
             finally:
                 for client in clients:
                     await client.close()
@@ -72,7 +105,8 @@ class ArborProviderTest(test_proxy.CampaignProxyTest):
 
 def load_tests(loader, tests, pattern):
     # The base class supplies the same loopback fixture as the standalone tests.
-    return unittest.TestSuite([ArborProviderTest("test_arbor_provider_recovers")])
+    return unittest.TestSuite([ArborProviderTest("test_arbor_provider_recovers"),
+                               ArborProviderTest("test_sdk_retry")])
 
 
 if __name__ == "__main__":

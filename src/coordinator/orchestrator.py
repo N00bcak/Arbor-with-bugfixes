@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..core.research_time import research_run
 from ..core import Agent, AgentConfig
 from ..core.llm.base import LLMProvider
 from .checkpoint import (
@@ -381,7 +382,12 @@ class CoordinatorOrchestrator:
                 f"finalization buffer: {budget - cutoff}s"
             )
             try:
-                result = await asyncio.wait_for(agent.run(prompt), timeout=cutoff)
+                if socket and self.config.jtr_exclude_failed_waits:
+                    result = await research_run(
+                        agent.run, prompt, cutoff, budget - cutoff, self.tree.guard.event,
+                    )
+                else:
+                    result = await asyncio.wait_for(agent.run(prompt), timeout=cutoff)
             except asyncio.TimeoutError:
                 emergency_timeout = True
                 elapsed_so_far = time.monotonic() - t0

@@ -110,3 +110,24 @@ The gate can verify tool order and field structure. It cannot verify
 that the model performed a sound scientific review. The current graph
 export omits the judge role and split. Keep the original ledger alongside
 it and join by call number before comparing scores.
+
+## Timing for the replacement campaign
+
+The guarded JTR config enables `jtr_exclude_failed_waits` (Python 3.11+).
+The 2,400-second executor and 45,360-second coordinator search limits
+charge successful inference, tools, evaluation and other work. The 50,400
+second total includes the original 5,040-second finalization reserve.
+A pending response may finish across the cutoff. A late success is charged
+in full and the deadline applies before the agent can act on the result.
+Failed Responses calls, SDK retries, proxy retries and agent retry sleeps
+are excluded. Parallel work pauses the shared clock only during overlapping
+waits across all live executors. A cancelled request alone earns no refund.
+
+The batch script sets JTR_JOB_END from Slurm with a fixed 16-hour fallback.
+Search also stops in time for finalization before the five-minute signal.
+Slurm always counts elapsed time. The paper counts elapsed time too, so
+report raw time alongside adjusted time. Keep the same policy across arms.
+Read guard.budget for each scope and guard.provider_wait for exclusions.
+Proxy logs record elapsed time, final connection and response-header
+latency in seconds. Header latency includes generation for non-streaming
+responses. It cannot distinguish queue time from inference.

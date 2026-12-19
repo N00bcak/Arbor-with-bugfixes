@@ -11,6 +11,8 @@
 set -euo pipefail
 
 umask 077
+# Match the fixed 16-hour allocation when Slurm omits the end timestamp.
+export JTR_JOB_END="${SLURM_JOB_END_TIME:-$((${SLURM_JOB_START_TIME:-$(date +%s)} + 57600))}"
 ROOT="${SLURM_SUBMIT_DIR:?Submit from a fresh task directory}"
 SOURCE="${ARBOR_SOURCE:?Set to the deployed local Arbor checkout}"
 CAMPAIGN="$SOURCE/campaigns/jtr"

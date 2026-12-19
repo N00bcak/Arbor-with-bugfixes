@@ -10,6 +10,7 @@ max_tree_depth: 2
 executor_max_turns: 50
 max_retries: 1
 jtr_guardrails: true
+jtr_exclude_failed_waits: true
 merge_threshold: 5.0
 
 enforce_protected: true

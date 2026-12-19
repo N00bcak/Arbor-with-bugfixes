@@ -17,6 +17,7 @@ import shutil
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+from ...core.research_time import executor_lane, executor_run
 from ...core.tools.base import Tool
 from ..hitl import await_user_decision
 from .tree_ops import propagate_insights
@@ -451,10 +452,7 @@ async def _build_and_run_executor_agent(
         )
 
         # ── Run executor ────────────────────────────────────────────────
-        result = await asyncio.wait_for(
-            agent.run(prompt),
-            timeout=config.executor_timeout,
-        )
+        result = await executor_run(agent.run, prompt, config.executor_timeout)
         raw_report = result
         agent_turns = agent.total_turns
         stop_reason = agent.stop_reason
@@ -474,6 +472,7 @@ async def _build_and_run_executor_agent(
     return raw_report, agent_turns, stop_reason, agent
 
 
+@executor_lane
 async def _run_single_executor(
     *,
     tree: "IdeaTree",

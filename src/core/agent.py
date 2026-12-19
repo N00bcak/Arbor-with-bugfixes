@@ -14,6 +14,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any
 
+from .research_time import provider_wait
 from .config import AgentConfig
 from .context import ContextManager
 from .experiment import ExperimentTracker, GitManager
@@ -617,7 +618,8 @@ class Agent:
                         max_delay=self.config.llm_retry_max_delay if is_transient_error else 5.0,
                     )
                     _print_status(f"LLM error, retrying in {delay}s: {e}")
-                    await asyncio.sleep(delay)
+                    with provider_wait(backoff=True):
+                        await asyncio.sleep(delay)
                     continue
 
                 # Context-related error: progressively more aggressive compaction
