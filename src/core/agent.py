@@ -287,6 +287,7 @@ class Agent:
             _print_user(user_message)
         no_tool_nudges = 0
         completion = self.config.completion_tool
+        require_complete = bool(completion or self.config.require_complete_response)
         if completion and (completion not in self.tools or self.config.yield_on_text):
             raise ValueError("An autonomous completion tool must be registered")
 
@@ -337,7 +338,8 @@ class Agent:
             async with self._heartbeat("llm"):
                 response = await self._call_llm_with_recovery(turn)
             if response is None:
-                self.stop_reason = "provider_error"
+                if require_complete:
+                    self.stop_reason = "provider_error"
                 return "Error: LLM call failed after all recovery attempts."
 
             elapsed = time.monotonic() - t0
@@ -372,8 +374,15 @@ class Agent:
             # 3. Keep only non-empty assistant turns. Claude can legitimately
             # return content=[] with end_turn after tool results; replaying it
             # before a later user turn would make the next request invalid.
-            if response.raw_content:
-                self.messages.append({"role": "assistant", "content": response.raw_content})
+            history = response.raw_content
+            if require_complete and response.stop_reason == "max_tokens":
+                history = _without_tool_calls(history)
+                self._emit_event("agent.truncated", {
+                    "agent": self.config.agent_label, "turn": turn,
+                    "suppressed_calls": len(response.raw_content) - len(history),
+                })
+            if history:
+                self.messages.append({"role": "assistant", "content": history})
 
             # Stream the model's reasoning to observers (contract 2). The loop
             # is non-streaming, so each thinking block is emitted whole.
@@ -393,6 +402,8 @@ class Agent:
                     self.messages.append({
                         "role": "user",
                         "content": (
+                            "Output truncated. No tools ran. Reissue the complete next call."
+                            if require_complete else
                             "Your output was cut off due to the token limit. "
                             "Please continue exactly where you left off. "
                             "Do not apologize or repeat — just resume."
@@ -401,9 +412,9 @@ class Agent:
                     continue  # Loop back to call LLM again
                 else:
                     _print_status("Max tokens recovery limit reached (3 attempts).")
-                    if completion:
+                    if require_complete:
                         self.stop_reason = "truncated"
-                        return "Coordinator output repeatedly truncated."
+                        return "Agent output repeatedly truncated."
 
             # Reset recovery counter on successful non-truncated response
             if response.stop_reason != "max_tokens":

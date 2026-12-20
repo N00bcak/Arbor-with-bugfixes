@@ -105,6 +105,7 @@ class ExecutorTool(Tool):
             verbose=parent.verbose,
         )
         if self._trace_child:
+            child_config.require_complete_response = parent.require_complete_response
             if not 1 <= max_turns <= parent.max_turns:
                 return f"Error: nested max_turns must be between 1 and {parent.max_turns}"
             child_config.event_bus = parent.event_bus

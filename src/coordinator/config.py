@@ -586,6 +586,7 @@ class CoordinatorConfig(ProxyModel):
             context=self.context.model_copy(deep=True),
             cwd=self.cwd,
             max_turns=self.executor_max_turns,
+            require_complete_response=self.jtr_guardrails,
             max_tool_concurrency=10,
             auto_git=True,
             git_branch_prefix=f"{self.git_branch_prefix}/{idea_id}",

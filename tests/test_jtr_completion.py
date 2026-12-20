@@ -156,3 +156,53 @@ def test_error_and_stall(run):
     agent, _ = play(run, *([LLMResponse([], "max_tokens")] * 4))
     assert agent.stop_reason == "truncated"
     assert run.stop_reason is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"arguments": "{"}, {"arguments": "[]"}, {"arguments": None},
+    {"arguments": ""}, {"arguments": "null"}, {"status": "incomplete"},
+    {"call_id": ""}, {"call_id": None}, {"name": None},
+])
+def test_malformed_native_call_is_not_empty_evaluate(changes):
+    parser = object.__new__(OpenAIResponsesProvider)
+    valid = dict(type="function_call", call_id="c1", name="Evaluate", arguments="{}")
+    raw = SimpleNamespace(status="completed", model="scripted", output=[{**valid, **changes}])
+    with pytest.raises(ValueError):
+        parser._parse_response(raw, strict=True)
+    raw.output = [valid, valid]
+    with pytest.raises(ValueError, match="duplicate"):
+        parser._parse_response(raw, strict=True)
+    raw.output = [valid]
+    call, = parser._parse_response(raw, strict=True).get_tool_calls()
+    assert (call.name, call.input, call.id) == ("Evaluate", {}, "c1")
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_partial_calls_are_neither_executed_nor_replayed(run, native):
+    run.tree.add_node(Node("2.6", "2", depth=2))
+    cut = calls(("truncated", "RunExecutor", {"node_id": "2.6"}), native=native)
+    cut.stop_reason = "max_tokens"
+    for coordinator in (True, False):
+        config = AgentConfig(cwd=str(run.root), auto_git=False,
+                             require_complete_response=not coordinator,
+                             completion_tool="FinishResearch" if coordinator else None)
+        agent = Agent(provider=Script(*([cut] * 4)), tools=[Dispatch(run), FinishResearch(run)],
+                      system_prompt="Test", config=config)
+        asyncio.run(agent.run("Continue"))
+        assert agent.stop_reason == "truncated"
+        assert not agent.tool_uses
+        assert run.tree.get_node("2.6").status == "pending"
+        assert not any(m["role"] == "assistant" for m in agent.messages)
+    assert cut.raw_content  # Original provider record was not mutated.
+
+
+def test_partial_native_json_preserves_recovery_signal():
+    parser = object.__new__(OpenAIResponsesProvider)
+    raw = SimpleNamespace(
+        status="incomplete", model="scripted",
+        incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+        output=[dict(type="function_call", call_id="cut", arguments="{", name="Evaluate")],
+    )
+    parsed = parser._parse_response(raw, strict=True)
+    assert parsed.stop_reason == "max_tokens"
+    assert parsed.raw_content == raw.output and not parsed.get_tool_calls()

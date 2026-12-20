@@ -99,7 +99,7 @@ class OpenAIResponsesProvider(LLMProvider):
                              == "max_output_tokens")
                 if status != "completed" and not truncated:
                     raise ValueError(f"Unusable guarded response status: {status!r}")
-        return self._parse_response(raw)
+        return self._parse_response(raw, strict=self._jtr)
 
     def _build_request_params(
         self,
@@ -367,7 +367,7 @@ class OpenAIResponsesProvider(LLMProvider):
             return {}
         return parsed if isinstance(parsed, dict) else {}
 
-    def _parse_response(self, raw: Any) -> LLMResponse:
+    def _parse_response(self, raw: Any, *, strict: bool = False) -> LLMResponse:
         output_items = [
             item for item in self._to_python(getattr(raw, "output", [])) or []
             if isinstance(item, dict)
@@ -376,6 +376,7 @@ class OpenAIResponsesProvider(LLMProvider):
         content: list[ContentBlock] = []
         text_parts: list[str] = []
         tool_calls: list[ToolUseBlock] = []
+        call_ids: set[str] = set()
 
         for item in output_items:
             item_type = item.get("type")
@@ -388,11 +389,28 @@ class OpenAIResponsesProvider(LLMProvider):
                 if text:
                     text_parts.append(text)
             elif item_type == "function_call":
-                call_id = item.get("call_id") or item.get("id") or make_tool_use_id()
+                if strict:
+                    if getattr(raw, "status", None) == "incomplete":
+                        # Partial JSON must never become a valid no-argument call.
+                        continue
+                    call_id = item.get("call_id")
+                    if (not isinstance(call_id, str) or not call_id.strip()
+                            or call_id in call_ids or item.get("status") not in (None, "completed")
+                            or not isinstance(item.get("name"), str) or not item["name"].strip()):
+                        raise ValueError("Invalid or duplicate guarded function call")
+                    call_ids.add(call_id)
+                    arguments = item.get("arguments")
+                    if isinstance(arguments, str):
+                        arguments = json.loads(arguments)
+                    if not isinstance(arguments, dict):
+                        raise ValueError("Guarded function arguments must be a JSON object")
+                else:
+                    call_id = item.get("call_id") or item.get("id") or make_tool_use_id()
+                    arguments = self._parse_arguments(item.get("arguments"))
                 tool_calls.append(ToolUseBlock(
                     id=call_id,
                     name=item.get("name", ""),
-                    input=self._parse_arguments(item.get("arguments")),
+                    input=arguments,
                 ))
 
         if text_parts:
