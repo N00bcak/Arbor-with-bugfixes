@@ -275,3 +275,24 @@ def test_skill_replay_keeps_original_messages_and_only_collapses_exact_duplicate
         assert wire() == normal
     finally:
         asyncio.run(client._client.close())
+
+
+def test_guarded_public_only(monkeypatch):
+    monkeypatch.setenv("ARBOR_JTR_SOCKET", "test")
+    monkeypatch.setenv("JTR_PUBLIC_ONLY", "1")
+    client = OpenAIResponsesProvider(api_key="local-test", model="deepseek-v4.1-flash")
+    private = {"type": "reasoning", "encrypted_content": "sentinel", "summary": []}
+    call = dict(type="function_call", call_id="a", name="TreeView", arguments="{}")
+    async def reply(**params):
+        assert params["reasoning"] == {"effort": "high"}
+        assert "include" not in params and "sentinel" not in str(params)
+        return SimpleNamespace(status="completed", model=client.model, output=[private, call])
+    monkeypatch.setattr(client._client.responses, "create", reply)
+    monkeypatch.setattr(client, "_reasoning_text", lambda *_: pytest.fail("private extraction"))
+    try:
+        result = asyncio.run(client.create(system="test", messages=[
+            {"role": "assistant", "content": [private, {"type": "text", "text": "hello"}]}
+        ]))
+        assert result.raw_content == [call] and result.content[0].name == "TreeView"
+    finally:
+        asyncio.run(client._client.close())

@@ -99,6 +99,7 @@ class OpenAIResponsesProvider(LLMProvider):
         self.text_verbosity = text_verbosity
         self.parallel_tool_calls = parallel_tool_calls
         self._jtr = bool(os.getenv("ARBOR_JTR_SOCKET"))
+        self._public_only = self._jtr and os.getenv("JTR_PUBLIC_ONLY") == "1"
         options = {}
         client_timeout = timeout
         if self._jtr:
@@ -148,7 +149,7 @@ class OpenAIResponsesProvider(LLMProvider):
                              == "max_output_tokens")
                 if status != "completed" and not truncated:
                     raise ValueError(f"Unusable guarded response status: {status!r}")
-        return self._parse_response(raw, strict=self._jtr)
+        return self._parse_response(raw, strict=self._jtr, public_only=self._public_only)
 
     def _build_request_params(
         self,
@@ -180,6 +181,12 @@ class OpenAIResponsesProvider(LLMProvider):
             # replayed reasoning items carry only a summary + a stale id and the
             # API rejects them ("item not found") — the chain silently breaks.
             params["include"] = ["reasoning.encrypted_content"]
+
+        if self._public_only:
+            params.pop("include", None)
+            if reasoning:
+                reasoning.pop("summary", None)
+            params["input"] = [i for i in input_items if i.get("type") != "reasoning"]
 
         text = self._build_text_config()
         if text:
@@ -418,11 +425,17 @@ class OpenAIResponsesProvider(LLMProvider):
             return {}
         return parsed if isinstance(parsed, dict) else {}
 
-    def _parse_response(self, raw: Any, *, strict: bool = False) -> LLMResponse:
+    def _parse_response(self, raw: Any, *, strict: bool = False, public_only: bool = False) -> LLMResponse:
         output_items = [
             item for item in self._to_python(getattr(raw, "output", [])) or []
             if isinstance(item, dict)
         ]
+
+        if public_only:
+            # Drop unsolicited reasoning before parsing, replay and checkpointing.
+            output_items = [
+                item for item in output_items if item.get("type") in ("message", "function_call")
+            ]
 
         content: list[ContentBlock] = []
         text_parts: list[str] = []
