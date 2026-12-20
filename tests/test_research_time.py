@@ -48,6 +48,7 @@ class ClockTests(IsolatedAsyncioTestCase):
             [e[1]["scope"] for e in self.events[-2:]], ["a", "coordinator"]
         )
         for _, data in self.events[-2:]:
+            self.assertIsNone(data["cutoff"])
             self.assertGreaterEqual(data["excluded_seconds"], 0.075)
             self.assertGreaterEqual(data["charged_seconds"], 0.009)
             self.assertAlmostEqual(
@@ -65,6 +66,7 @@ class ClockTests(IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.TimeoutError):
             await rt.research_run(agent, None, 0.02, 0, self.event)
         self.assertEqual(self.events[-1][1]["excluded_seconds"], 0)
+        self.assertEqual(self.events[-1][1]["cutoff"], "research_limit")
 
     async def test_hard_stop(self):
         async def agent(_):
@@ -77,6 +79,7 @@ class ClockTests(IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.TimeoutError):
                 await rt.research_run(agent, None, 1, 0, self.event)
         self.assertLess(self.events[-1][1]["elapsed_seconds"], 0.5)
+        self.assertEqual(self.events[-1][1]["cutoff"], "allocation_cutoff")
 
     async def test_external_cancel(self):
         async def agent(_):
@@ -86,6 +89,7 @@ class ClockTests(IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await rt.research_run(agent, None, 1, 0, self.event)
         self.assertEqual(self.events[-1][1]["excluded_seconds"], 0)
+        self.assertEqual(self.events[-1][1]["cutoff"], "cancelled")
 
     async def test_ordinary_timeout(self):
         async def agent(_):

@@ -90,19 +90,27 @@ class Clock:
         start = now()
         async with asyncio.timeout(None) as timer:
             self.timers[timer] = lane, start, limit
+            cancelled = False
             try:
                 self.refresh()
                 await asyncio.sleep(0)
                 result = await run(prompt)
                 await asyncio.sleep(0)
                 return result
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
             finally:
                 del self.timers[timer]
                 end = now()
                 credit = self.credit(lane, start, end)
+                cutoff = "cancelled" if cancelled else None
+                if timer.expired():
+                    cutoff = "allocation_cutoff" if timer.when() == self.hard_end else "research_limit"
                 self.event(
                     "budget",
                     scope=lane.name,
+                    cutoff=cutoff,
                     limit_seconds=limit,
                     elapsed_seconds=end - start,
                     excluded_seconds=credit,

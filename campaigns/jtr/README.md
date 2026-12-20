@@ -182,6 +182,11 @@ Search also stops in time for finalization before the five-minute signal.
 Slurm always counts elapsed time. The paper counts elapsed time too, so
 report raw time alongside adjusted time. Keep the same policy across arms.
 Read guard.budget for each scope and guard.provider_wait for exclusions.
+The budget event's `cutoff` identifies the timer that fired. A
+`research_limit` consumes the adjusted budget. An `allocation_cutoff`
+preserves the finalization buffer ahead of Slurm's warning. A
+`cancelled` scope was interrupted without its own timer firing. A null
+cutoff means that timer did not interrupt the work.
 Proxy logs record elapsed time, final connection and response-header
 latency in seconds. Header latency includes generation for non-streaming
 responses. It cannot distinguish queue time from inference.
