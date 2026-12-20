@@ -244,7 +244,10 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         ).startswith("Error")
         run = tools["RunExecutorParallel"].execute
         assert (await run(tasks=[{"node_id": "1.1"}] * 2)).startswith("Error")
-        await run(tasks=[{"node_id": "1.1"}, {"node_id": "1.2"}])
+        combined = await run(tasks=[{"node_id": "1.1"}, {"node_id": "1.2"}])
+        if role_prompts:
+            assert "1/2 with verified dev scores" in combined
+            assert "2.0%" not in combined
         assert (await add(parent_id="ROOT", hypothesis=hypothesis)).startswith("Error")
         tree = orchestrator.tree
         assert tree.get_node("1.2").status == "needs_retry"
@@ -253,6 +256,9 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         ).startswith("Error")
         await tools["ResumeExecutor"].execute(node_id="1.2")
         assert tree.get_node("1.2").score == 1.01
+        if role_prompts:
+            for output in (tree.to_compact_summary(), tree.to_markdown(), tree.node_detail("1.2")):
+                assert "1.01" in output and "1.0%" not in output
         for tool in expired:
             assert (await tool.execute()).startswith("Error")
         a = tree.get_node("1.1")
@@ -306,7 +312,9 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                asyncio.run(orchestrator.run())
+                report = asyncio.run(orchestrator.run())
+                if role_prompts:
+                    assert "+1 points" in report and "2.0%" not in report
             finally:
                 server.shutdown()
                 thread.join()

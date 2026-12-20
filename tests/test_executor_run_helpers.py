@@ -59,6 +59,19 @@ def test_summary_done_has_no_retry_hint() -> None:
     assert "ResumeExecutor" not in _summary()
 
 
+def test_role_prompt_reports_points_and_actual_retry_availability() -> None:
+    from arbor.coordinator.config import CoordinatorConfig
+
+    config = CoordinatorConfig(max_retries=1)
+    assert "**Score**: 8.1734\n" in _summary(score=8.1734, role_config=config)
+    fields = dict(score=None, new_status="needs_retry", eval_status="failed_to_run",
+                  stop_reason="provider_error", role_config=config)
+    assert "ResumeExecutor" in _summary(attempt=1, **fields)
+    exhausted = _summary(attempt=2, **fields)
+    assert "ResumeExecutor" not in exhausted
+    assert "Retry budget exhausted" in exhausted and "provider_error" in exhausted
+
+
 def test_summary_truncates_long_report() -> None:
     out = _summary(raw_report="x" * 9000)
     assert "middle truncated" in out

@@ -247,6 +247,8 @@ class Campaign:
         self.test, _ = await self.measure("baseline", self.comparison, self.root)
         if self.dev.sha != self.test.sha:
             raise RuntimeError("Baseline changed between splits")
+        if self.role_prompts:
+            self.tree.meta["score_unit"] = "points"
         self.tree.meta.update(
             stop_protocol="explicit-v1",
             comparison_split=self.comparison,

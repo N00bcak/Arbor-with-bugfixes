@@ -46,7 +46,10 @@ the four proposal fields and the existing experimental protocol. They use
 the tool result as evidence of loading the skill, omit requests for a
 private reasoning receipt and explain policy editing and scratch storage.
 They give the coordinator an example of a parallel call with one node ID
-per task. They do not grant additional tools or change judge access.
+per task. They display raw judge points in tree views, executor feedback
+and the final report. The parallel summary counts verified scores and
+the retry hint reflects the attempt limit. These display changes do not
+alter the relative promotion threshold, tool permissions or judge access.
 
 ## Evaluation protocol
 

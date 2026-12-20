@@ -1233,23 +1233,29 @@ class CoordinatorOrchestrator:
         test_baseline = self.tree.meta.get("test_baseline_score")
         test_trunk = self.tree.meta.get("test_trunk_score")
 
+        points = self.tree.meta.get("score_unit") == "points"
+        show = self.tree.format_score if points else _fmt_score
+
+        def improvement(delta: float) -> str:
+            return f"{delta:+.6g} points" if points else f"{delta:+.1f}%"
+
         # Test scores (primary metric)
         if test_baseline is not None or test_trunk is not None:
             repeat = self.tree.meta.get("comparison_split") == "dev_repeat"
             label = "repeat dev" if repeat else "test"
             lines.append("\n--- REPEAT DEV (same 20 queries) ---" if repeat else "\n--- TEST SET (primary) ---")
-            lines.append(f"  Baseline ({label}): {_fmt_score(test_baseline)}")
-            lines.append(f"  Final ({label}):    {_fmt_score(test_trunk)}")
+            lines.append(f"  Baseline ({label}): {show(test_baseline)}")
+            lines.append(f"  Final ({label}):    {show(test_trunk)}")
             if test_baseline is not None and test_trunk is not None:
-                lines.append(f"  Improvement:     {test_trunk - test_baseline:+.1f}%")
+                lines.append(f"  Improvement:     {improvement(test_trunk - test_baseline)}")
 
         # Dev scores (for reference)
         lines.append("\n--- DEV SET (iteration) ---")
-        lines.append(f"  Baseline (dev): {_fmt_score(baseline)}")
-        lines.append(f"  Final (dev):    {_fmt_score(trunk)}")
+        lines.append(f"  Baseline (dev): {show(baseline)}")
+        lines.append(f"  Final (dev):    {show(trunk)}")
 
         if baseline is not None and trunk is not None:
-            lines.append(f"  Improvement:    {trunk - baseline:+.1f}%")
+            lines.append(f"  Improvement:    {improvement(trunk - baseline)}")
 
         # Node stats
         all_nodes = self.tree.get_all_nodes()
@@ -1277,7 +1283,7 @@ class CoordinatorOrchestrator:
             )
             lines.append("\nTop results:")
             for n in done_nodes[:5]:
-                lines.append(f"  {n.id}: {n.hypothesis} (score={n.score:.1f}%, {n.status})")
+                lines.append(f"  {n.id}: {n.hypothesis} (score={show(n.score)}, {n.status})")
 
         # Root insight
         root = self.tree.get_root()

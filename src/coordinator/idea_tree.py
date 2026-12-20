@@ -462,7 +462,7 @@ class IdeaTree:
             )
             for n in validated:
                 tag = "merged" if n.status == "merged" else "done"
-                score = f" {n.score:.1f}%" if n.score is not None else ""
+                score = f" {self.format_score(n.score)}" if n.score is not None else ""
                 hyp = _short(n.hypothesis.replace("\n", " "), 100)
                 ins = _short(n.insight.replace("\n", " "), 200)
                 lines.append(f"- [{tag} {n.id}{score}] {hyp}")
@@ -476,6 +476,15 @@ class IdeaTree:
                 "initial directions."
             )
         return "\n".join(lines).rstrip()
+
+    def _header_score(self, value: float | None) -> str:
+        return self.format_score(value) if self.meta.get("score_unit") == "points" else _fmt(value)
+
+    def format_score(self, value: float | None) -> str:
+        """Keep raw point metrics distinct from relative promotion thresholds."""
+        if value is None:
+            return "N/A"
+        return str(value) if self.meta.get("score_unit") == "points" else f"{value:.1f}%"
 
     def to_compact_summary(self) -> str:
         lines: list[str] = []
@@ -492,11 +501,11 @@ class IdeaTree:
         best = self.get_best_done_node()
         best_str = ""
         if best and best.score is not None:
-            best_str = f", best={best.id} score={best.score:.1f}%"
+            best_str = f", best={best.id} score={self.format_score(best.score)}"
 
         status_parts = " ".join(f"{s}={c}" for s, c in sorted(counts.items()))
         lines.append(
-            f"TREE (baseline={_fmt(baseline)}, trunk={_fmt(trunk)}, "
+            f"TREE (baseline={self._header_score(baseline)}, trunk={self._header_score(trunk)}, "
             f"nodes={len(self._nodes)}, {status_parts}{best_str}):"
         )
 
@@ -516,10 +525,11 @@ class IdeaTree:
         prefix = "  " * indent
         score_str = ""
         if node.score is not None:
-            score_str = f" ({node.score:.1f}%)"
+            score_str = f" ({self.format_score(node.score)})"
             if trunk_score is not None:
                 delta = node.score - trunk_score
-                score_str = f" ({node.score:.1f}%, Δ{delta:+.1f})"
+                change = f"{delta:+.6g}" if self.meta.get("score_unit") == "points" else f"{delta:+.1f}"
+                score_str = f" ({self.format_score(node.score)}, Δ{change})"
         insight_short = ""
         if node.insight:
             text = node.insight.replace("\n", " ")
@@ -536,13 +546,13 @@ class IdeaTree:
         baseline = self.meta.get("baseline_score")
         trunk = self.meta.get("trunk_score")
         lines.append("# Idea Tree\n")
-        lines.append(f"**Baseline**: {_fmt(baseline)} | **Trunk**: {_fmt(trunk)}\n")
+        lines.append(f"**Baseline**: {self._header_score(baseline)} | **Trunk**: {self._header_score(trunk)}\n")
         self._render_md(self.get_root(), lines, heading_level=2)
         return "\n".join(lines)
 
     def _render_md(self, node: Node, lines: list[str], heading_level: int) -> None:
         h = "#" * min(heading_level, 6)
-        score_str = f" (score: {node.score:.1f}%)" if node.score is not None else ""
+        score_str = f" (score: {self.format_score(node.score)})" if node.score is not None else ""
         lines.append(f"{h} {node.id}: {node.hypothesis} [{node.status.upper()}]{score_str}\n")
         if node.insight:
             lines.append(f"**Insight**: {node.insight}\n")
@@ -574,7 +584,7 @@ class IdeaTree:
         if node.result:
             lines.append(f"  Result: {node.result}")
         if node.score is not None:
-            lines.append(f"  Score: {node.score:.1f}%")
+            lines.append(f"  Score: {self.format_score(node.score)}")
         if node.code_ref:
             lines.append(f"  Branch: {node.code_ref}")
         if node.children_ids:

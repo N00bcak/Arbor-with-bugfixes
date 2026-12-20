@@ -586,7 +586,7 @@ async def propagate_insights(
             if getattr(tree, "guard", None) and not observation:
                 observation = child.result
             if observation:
-                score_str = f" (score={child.score:.1f}%)" if child.score is not None else ""
+                score_str = f" (score={tree.format_score(child.score)})" if child.score is not None else ""
                 child_parts.append(f"- [{child.id}, {child.status}{score_str}]: {observation}")
 
         if not child_parts:

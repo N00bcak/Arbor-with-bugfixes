@@ -272,9 +272,12 @@ def _format_executor_summary(
     raw_report: str,
     eval_status: str | None,
     stop_reason: str | None,
+    role_config: "CoordinatorConfig | None" = None,
 ) -> str:
     """Render the human-facing result string returned by a executor run."""
     score_str = f"{score:.1f}%" if score is not None else "N/A"
+    if role_config is not None and score is not None:
+        score_str = str(score)
 
     # Include a reasonable excerpt of the raw report
     report_excerpt = raw_report
@@ -286,7 +289,7 @@ def _format_executor_summary(
         )
 
     retry_hint = ""
-    if new_status == "needs_retry":
+    if new_status == "needs_retry" and role_config is None:
         retry_hint = (
             "\n\n> This node is **needs_retry** (no score — "
             f"{eval_status}"
@@ -296,6 +299,15 @@ def _format_executor_summary(
             f"`ResumeExecutor(node_id={node_id!r})`; or `RunExecutor` to retry "
             "from trunk, or `TreePrune` to abandon."
         )
+
+    elif new_status == "needs_retry" and role_config is not None:
+        action = (
+            "Retry budget exhausted. Review the result or prune with a reason."
+            if attempt > role_config.max_retries else
+            f"Use ResumeExecutor(node_id={node_id!r}) on the preserved branch, "
+            "RunExecutor for a fresh retry, or TreePrune with a reason."
+        )
+        retry_hint = f"\n\n> No verified score ({stop_reason or eval_status}). {action}"
 
     return (
         f"## Executor Result for {node_id}\n\n"
@@ -741,6 +753,7 @@ async def _run_single_executor(
         raw_report=raw_report,
         eval_status=eval_status,
         stop_reason=stop_reason,
+        role_config=config if guard and guard.role_prompts else None,
     )
 
 
@@ -1171,18 +1184,24 @@ class RunExecutorParallelTool(Tool):
         # ── Format combined report ──────────────────────────────────────
         parts: list[str] = [f"# Parallel Executor Results ({len(tasks)} dispatched)\n"]
 
+        guard = getattr(self._tree, "guard", None)
+        verify = guard is not None and guard.role_prompts
         completed = 0
         for i, (task, result) in enumerate(zip(tasks, results)):
             parts.append(f"---\n## Task {i + 1}: {task['node_id']}\n")
             if isinstance(result, Exception):
                 parts.append(f"**Error**: {result}\n")
             else:
-                completed += 1
+                if not verify or (
+                    (node := self._tree.get_node(task["node_id"])) is not None
+                    and node.status == "done" and node.score is not None
+                    and node.id in guard.finished
+                ):
+                    completed += 1
                 parts.append(result)
 
-        parts.append(
-            f"\n---\n**Summary**: {completed}/{len(tasks)} completed successfully."
-        )
+        label = "with verified dev scores" if verify else "completed successfully"
+        parts.append(f"\n---\n**Summary**: {completed}/{len(tasks)} {label}.")
 
         # Check convergence after all parallel experiments complete
         combined = "\n\n".join(parts)
