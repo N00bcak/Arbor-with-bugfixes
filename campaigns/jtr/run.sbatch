@@ -59,6 +59,7 @@ case "${JTR_COMPACT_SKILLS:-0}" in
   *) echo 'Expected JTR_COMPACT_SKILLS=0 or 1' >&2; exit 1 ;;
 esac
 echo "JTR_COMPACT_SKILLS=$JTR_COMPACT_SKILLS"
+echo "JTR_RESPONSE_READ_SECONDS=${JTR_RESPONSE_READ_SECONDS-use-config}"
 echo "job_id=${SLURM_JOB_ID} host=$(hostname) start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 git -C "$ROOT/task_repo" rev-parse HEAD
 
@@ -118,7 +119,7 @@ for i in $(seq 1 30); do
 done
 kill -0 "$PROXY_PID" "$EVAL_PID"
 test -S "$ARBOR_JTR_SOCKET"
-"$ARBOR_PY" - <<'CHECK'
+env -u JTR_RESPONSE_READ_SECONDS "$ARBOR_PY" - <<'CHECK'
 import asyncio, os
 from arbor.core.llm.openai_responses import OpenAIResponsesProvider
 async def main():

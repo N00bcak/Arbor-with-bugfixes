@@ -10,6 +10,24 @@ import test_proxy
 
 
 class ArborProviderTest(test_proxy.CampaignProxyTest):
+    async def test_guarded_read_timeout(self):
+        from arbor.core.llm.openai_responses import OpenAIResponsesProvider
+
+        with patch.dict(os.environ, {"ARBOR_JTR_SOCKET": "test", "JTR_RESPONSE_READ_SECONDS": "900"}):
+            provider = OpenAIResponsesProvider(api_key="local-test", timeout=300)
+            self.addAsyncCleanup(provider._client.close)
+            timeout = provider._client.timeout
+            self.assertEqual((timeout.read, timeout.connect, timeout.write, timeout.pool),
+                             (900, 300, 300, 300))
+            for bad in ("inf", "nan", "", "invalid", "-1", "0"):
+                os.environ["JTR_RESPONSE_READ_SECONDS"] = bad
+                with self.assertRaises(ValueError):
+                    OpenAIResponsesProvider(api_key="local-test")
+            del os.environ["ARBOR_JTR_SOCKET"]
+            normal = OpenAIResponsesProvider(api_key="local-test", timeout=300)
+            self.addAsyncCleanup(normal._client.close)
+            self.assertEqual(getattr(normal._client.timeout, "read", normal._client.timeout), 300)
+
     async def test_guarded_response_identity_and_status(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
@@ -129,7 +147,8 @@ def load_tests(loader, tests, pattern):
     # The base class supplies the same loopback fixture as the standalone tests.
     return unittest.TestSuite([ArborProviderTest("test_arbor_provider_recovers"),
                                ArborProviderTest("test_sdk_retry"),
-                               ArborProviderTest("test_guarded_response_identity_and_status")])
+                               ArborProviderTest("test_guarded_response_identity_and_status"),
+                               ArborProviderTest("test_guarded_read_timeout")])
 
 
 if __name__ == "__main__":

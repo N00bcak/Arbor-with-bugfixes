@@ -267,6 +267,7 @@ class Campaign:
             cycle_limit=self.cycle_limit,
             role_prompts=self.role_prompts,
             compact_skills=os.getenv("JTR_COMPACT_SKILLS") == "1",
+            response_read_seconds=os.getenv("JTR_RESPONSE_READ_SECONDS"),
             commit=self.incumbent,
             dev=self.dev.call,
             test=self.test.call,

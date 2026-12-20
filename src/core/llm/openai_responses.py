@@ -8,6 +8,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import os
 from typing import Any
 
@@ -99,8 +100,14 @@ class OpenAIResponsesProvider(LLMProvider):
         self.parallel_tool_calls = parallel_tool_calls
         self._jtr = bool(os.getenv("ARBOR_JTR_SOCKET"))
         options = {}
+        client_timeout = timeout
         if self._jtr:
-            from openai import DefaultAsyncHttpxClient
+            from openai import DefaultAsyncHttpxClient, Timeout
+            if "JTR_RESPONSE_READ_SECONDS" in os.environ:
+                read = float(os.environ["JTR_RESPONSE_READ_SECONDS"])
+                if not math.isfinite(read) or read <= 0:
+                    raise ValueError("JTR_RESPONSE_READ_SECONDS must be positive and finite")
+                client_timeout = Timeout(timeout, read=read)
             options["http_client"] = DefaultAsyncHttpxClient(
                 event_hooks={"request": [request_started], "response": [response_received]},
             )
@@ -109,7 +116,7 @@ class OpenAIResponsesProvider(LLMProvider):
             api_key=api_key or os.environ.get("OPENAI_API_KEY", "dummy"),
             base_url=base_url,
             max_retries=max_retries,
-            timeout=timeout,
+            timeout=client_timeout,
         )
         try:
             self._enc = tiktoken.encoding_for_model(model)

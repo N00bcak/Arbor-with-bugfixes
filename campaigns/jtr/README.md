@@ -191,6 +191,14 @@ Proxy logs record elapsed time, final connection and response-header
 latency in seconds. Header latency includes generation for non-streaming
 responses. It cannot distinguish queue time from inference.
 
+For slow non-streaming replies, export `JTR_RESPONSE_READ_SECONDS=900`
+before submission to override only the guarded SDK's HTTP read timeout.
+The default is the configured LLM timeout (300 seconds here). Preflight
+keeps its 180-second timeout. An extended read can save an expensive
+retry but also delays detection of a genuinely stalled upstream. A
+successful long response still consumes research time. Record this
+setting across study arms. The Slurm deadline remains absolute.
+
 ## Convergence in the JTR campaign
 
 Setting `convergence.stop_after: null` disables the stop recommendation,
