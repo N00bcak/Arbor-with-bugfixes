@@ -51,6 +51,14 @@ and the final report. The parallel summary counts verified scores and
 the retry hint reflects the attempt limit. These display changes do not
 alter the relative promotion threshold, tool permissions or judge access.
 
+Independently, `JTR_COMPACT_SKILLS=1` enables a wire-only experiment
+for guarded Responses calls. Older byte-identical `idea_drafting`
+results in the same request become short references. The newest full
+copy of each version, all call IDs and unrelated output remain. The
+stored messages stay intact. Provider receipts record the actual shorter
+input. Arbor's normal context-size estimator still sees the full history.
+This option defaults to 0 and is recorded in `guard.baseline`.
+
 ## Evaluation protocol
 
 By default the comparison uses a separate held-out judge. Set

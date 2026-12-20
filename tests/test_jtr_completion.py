@@ -206,3 +206,56 @@ def test_partial_native_json_preserves_recovery_signal():
     parsed = parser._parse_response(raw, strict=True)
     assert parsed.stop_reason == "max_tokens"
     assert parsed.raw_content == raw.output and not parsed.get_tool_calls()
+
+
+def test_skill_replay_keeps_original_messages_and_only_collapses_exact_duplicates(monkeypatch):
+    from copy import deepcopy
+    from arbor.core.llm.openai_responses import _compact_skill_replays
+
+    body = "# Skill: idea_drafting\n" + "Original skill. " * 100
+    alternate = body + "Updated."
+    args = '{"skill_name":"idea_drafting"}'
+    history = []
+
+    def pair(key, output, *, tool="LoadSkill", arguments=args):
+        history.extend([
+            {"role": "assistant", "content": [
+                {"type": "function_call", "call_id": key, "name": tool, "arguments": arguments}
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": key, "content": output}
+            ]},
+        ])
+
+    pair("first", body)
+    pair("other-version", alternate)
+    pair("read", body, tool="Read")
+    pair("invalid", body, arguments="{")
+    pair("unrelated", body, arguments='{"skill_name":"another"}')
+    pair("bad-id", body)
+    pair("bad-id", body)
+    pair("latest", body)
+    original = deepcopy(history)
+    monkeypatch.setenv("ARBOR_JTR_SOCKET", "test")
+    client = OpenAIResponsesProvider(api_key="local-test", model="deepseek-v4.1-flash")
+    try:
+        def wire():
+            return client._build_request_params(
+                system="test", messages=history, tools=None, max_tokens=500
+            )["input"]
+
+        monkeypatch.delenv("JTR_COMPACT_SKILLS", raising=False)
+        normal = wire()
+        monkeypatch.setenv("JTR_COMPACT_SKILLS", "1")
+        compact = wire()
+        assert normal[1]["output"] == body and compact[1]["output"].startswith("[Identical")
+        assert compact[2:] == normal[2:] and compact[0] == normal[0]
+        assert compact[-1]["output"] == body
+        assert history == original
+        again = deepcopy(compact)
+        _compact_skill_replays(again)
+        assert again == compact
+        client._jtr = False
+        assert wire() == normal
+    finally:
+        asyncio.run(client._client.close())

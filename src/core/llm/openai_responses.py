@@ -29,6 +29,48 @@ from .base import (
 log = logging.getLogger(__name__)
 
 
+def _compact_skill_replays(items: list[dict[str, Any]]) -> None:
+    """Shorten only duplicated idea-drafting results in a converted request.
+
+    The caller owns these fresh wire items. Retain the latest full copy of
+    every distinct version and every original call ID. Ambiguous pairs,
+    unrelated output and the persisted messages are left alone.
+    """
+    calls: dict[str, dict[str, Any]] = {}
+    results: dict[str, dict[str, Any]] = {}
+    repeated_ids: set[str] = set()
+    for item in items:
+        key = item.get("call_id")
+        if not isinstance(key, str) or not key:
+            continue
+        if item.get("type") == "function_call":
+            if key in calls:
+                repeated_ids.add(key)
+            calls[key] = item
+        elif item.get("type") == "function_call_output":
+            if key in results or key not in calls:
+                repeated_ids.add(key)
+            results[key] = item
+
+    seen: set[str] = set()
+    for key, result in reversed(results.items()):
+        if key in repeated_ids or calls[key].get("name") != "LoadSkill":
+            continue
+        args = calls[key].get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                continue
+        body = result.get("output")
+        if (args != {"skill_name": "idea_drafting"} or not isinstance(body, str)
+                or not body.startswith("# Skill: idea_drafting\n")):
+            continue
+        if body in seen:
+            result["output"] = "[Identical idea_drafting content retained in a later LoadSkill result.]"
+        seen.add(body)
+
+
 class OpenAIResponsesProvider(LLMProvider):
     """LLM provider backed by OpenAI's Responses API.
 
@@ -110,6 +152,8 @@ class OpenAIResponsesProvider(LLMProvider):
         max_tokens: int,
     ) -> dict[str, Any]:
         input_items = self._convert_messages(messages)
+        if self._jtr and os.getenv("JTR_COMPACT_SKILLS") == "1":
+            _compact_skill_replays(input_items)
 
         params: dict[str, Any] = {
             "model": self.model,

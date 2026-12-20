@@ -54,6 +54,11 @@ export GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$TMPDIR" "$ROOT/runtime-home/.arbor"
 
 echo "=== JOB INFO ==="
+case "${JTR_COMPACT_SKILLS:-0}" in
+  0|1) export JTR_COMPACT_SKILLS="${JTR_COMPACT_SKILLS:-0}" ;;
+  *) echo 'Expected JTR_COMPACT_SKILLS=0 or 1' >&2; exit 1 ;;
+esac
+echo "JTR_COMPACT_SKILLS=$JTR_COMPACT_SKILLS"
 echo "job_id=${SLURM_JOB_ID} host=$(hostname) start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 git -C "$ROOT/task_repo" rev-parse HEAD
 
