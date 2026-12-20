@@ -468,9 +468,10 @@ class Agent:
                         "agent": self.config.agent_label, "turn": turn,
                         "reason": "missing_tool", "nudge": no_tool_nudges,
                     })
+                    hint = getattr(self.tools[completion], "continuation_hint", None)
                     self.messages.append({
                         "role": "user", "_internal": "completion_nudge",
-                        "content": (
+                        "content": hint() if hint else (
                             "No tool ran. Call the next research tool now. "
                             f"If work is complete, call {completion} alone."
                         ),

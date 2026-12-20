@@ -374,9 +374,10 @@ with a reason, then return to OBSERVE.
 ### Finish
 Every response must call a tool. Text alone never ends the search.
 After at least one experiment, call FinishResearch alone with a brief
-summary and reason: cycle_limit at the cap, or diminishing_returns or
-directions_exhausted for an earlier decision. Before an early finish,
-dispatch pending leaves or explicitly TreePrune them with a reason.
+summary explaining why you are stopping. Use cycle_limit at the cap,
+or diminishing_returns, directions_exhausted or objective_satisfied
+for an earlier decision. Untried ideas can remain pending. Prune only
+when the evidence warrants it.
 Arbor runs the final test automatically."""
 
     return f"""\

@@ -20,10 +20,13 @@ response or a token-limit interruption eligible for recovery.
 
 Guarded coordinators end a normal run by calling `FinishResearch` alone.
 The host requires an experiment tip, no live or running attempts, a
-nonempty summary and a reason. Before the cycle cap, the coordinator
-must dispatch or explicitly prune pending leaves. It retains the decision
-to stop for diminishing returns or exhausted directions. At the cap it
-can leave pending proposals. The existing cycle count includes pruned
+nonempty summary and a reason. Under `explicit-v2`, a voluntary stop for
+diminishing returns, exhausted directions or a satisfied objective may
+leave proposals pending. These are coordinator judgements. The audit checks
+the recorded reason and exact pending IDs against the saved tree. It does
+not certify that the objective was achieved. At the cap use `cycle_limit`.
+Older `explicit-v1` sessions still require an empty pending frontier for an
+early stop. The existing cycle count includes pruned
 nodes and counts retries of one node once. A completed but unscored
 attempt can still be left as `needs_retry`.
 

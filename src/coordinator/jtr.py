@@ -258,7 +258,7 @@ class Campaign:
         if self.role_prompts:
             self.tree.meta["score_unit"] = "points"
         self.tree.meta.update(
-            stop_protocol="explicit-v1",
+            stop_protocol="explicit-v2",
             comparison_split=self.comparison,
             baseline_score=self.dev.score,
             trunk_score=self.dev.score,
@@ -271,7 +271,7 @@ class Campaign:
         self.tree.save()
         self.event(
             "baseline",
-            stop_protocol="explicit-v1",
+            stop_protocol="explicit-v2",
             cycle_limit=self.cycle_limit,
             role_prompts=self.role_prompts,
             executor_budget_hints=self.executor_budget_hints,

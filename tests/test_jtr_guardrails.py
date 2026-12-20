@@ -445,6 +445,12 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         }
     graph.write_text(json.dumps(export))
     assert audit(tmp_path, "101", graph) == expected_calls
+    for target in (export["evaluations"]["6"], export["evaluations"]["6"]["metrics"]):
+        target["score"] = 999
+        graph.write_text(json.dumps(export))
+        with pytest.raises(ValueError, match="Wrong graph"):
+            audit(tmp_path, "101", graph)
+        del target["score"]
     export["evaluations"]["6"]["metadata"]["status"] = 422
     graph.write_text(json.dumps(export))
     with pytest.raises(ValueError, match="Wrong graph"):
@@ -783,8 +789,10 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
         assert [e["data"]["nudge"] for e in events if e["type"] == "agent.continue"] == [1, 2, 3]
 
 
-@pytest.mark.parametrize("budget_hints", [False, True])
-def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget_hints):
+@pytest.mark.parametrize("budget_hints,pending", [
+    (False, None), (True, None), (False, "responses"), (False, "claude"),
+])
+def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget_hints, pending):
     """Replay text after an accepted leaf through real agents, Git, synthetic judge and audit."""
     from types import SimpleNamespace
     from arbor.core.llm.openai_responses import OpenAIResponsesProvider
@@ -795,6 +803,8 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
     conf.cwd, conf.workspace_dir, conf.task = str(setup), str(session), "Optimize"
     conf.max_cycles, conf.jtr_role_prompts = 1, True
+    if pending:
+        conf.max_cycles = 20
     assert not conf.jtr_executor_budget_hints
     conf.jtr_executor_budget_hints = budget_hints
     conf.executor_max_turns = 4
@@ -810,6 +820,14 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         return dict(type="message", role="assistant", content=[dict(type="output_text", text=text)])
 
     idea = "Mechanism: adjust. Hypothesis: improvement. Observable: score. Conflicts: none."
+    more = [
+        call("review", "TreeView", format="constraints"),
+        call("reload", "LoadSkill", skill_name="idea_drafting"),
+        call("second", "TreeAddNode", parent_id="1", hypothesis=idea.replace("adjust", "reorder")),
+        call("untested", "TreeAddNode", parent_id="1", hypothesis=idea.replace("adjust", "split")),
+        call("again", "RunExecutor", node_id="1.2"),
+    ] if pending else []
+    reason = "diminishing_returns" if pending else "cycle_limit"
     coordinator = iter([
         call("read", "Read", file_path="README.md"),
         call("view", "TreeView", format="constraints"),
@@ -818,14 +836,23 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         call("leaf", "TreeAddNode", parent_id="1", hypothesis=idea),
         message("Now dispatching 1.1."),
         call("dispatch", "RunExecutor", node_id="1.1"),
-        call("finish", "FinishResearch", reason="cycle_limit", summary="No improvement."),
+        *more,
+        call("finish", "FinishResearch", reason=reason, summary="Measured policies fell below baseline."),
     ])
-    executor = iter([
+    actions = [
         call("policy", "Read", file_path=POLICY),
         call("edit", "Write", file_path=POLICY, content="0.75"),
         call("measure", "Evaluate"),
         message("Score 999"),
-    ])
+    ]
+    if pending:
+        actions.extend([
+            call("policy2", "Read", file_path=POLICY),
+            call("edit2", "Write", file_path=POLICY, content="0.80"),
+            call("measure2", "Evaluate"),
+            message("Score 999"),
+        ])
+    executor = iter(actions)
     parser = object.__new__(OpenAIResponsesProvider)
     hints = []
 
@@ -841,6 +868,10 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
                 if last.get("_internal") == "turn_notice":
                     hints.append(last["content"])
             item = next(coordinator if "FinishResearch" in tools else executor)
+            if pending == "claude" and item["type"] == "function_call":
+                from arbor.core.llm.base import ToolUseBlock
+                block = ToolUseBlock(item["call_id"], item["name"], json.loads(item["arguments"]))
+                return LLMResponse([block], "tool_use", raw_content=[vars(block)])
             raw = SimpleNamespace(output=[item], model=self.model, status="completed")
             return parser._parse_response(raw, strict=True)
 
@@ -861,8 +892,29 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
     assert next(coordinator, None) is next(executor, None) is None
     assert orchestrator.tree.get_node("1.1").score == 0.75
     assert git(setup, "show", f"trunk:{POLICY}") == "1"
-    assert audit(tmp_path, "101") == 4
+    expected = 5 if pending else 4
+    assert audit(tmp_path, "101") == expected
     rows = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
+    if pending:
+        from campaigns.jtr.audit import check_stop
+        assert orchestrator.tree.get_node("1.2").score == 0.80
+        leaf = orchestrator.tree.get_node("1.3")
+        assert leaf.status == "pending" and leaf.score is None
+        assert not any(e["type"] == "idea.pruned" for e in rows)
+        finish, = [e["data"] for e in rows if e["type"] == "guard.finish"]
+        assert finish == {"reason": reason, "pending": ["1.3"], "cycles": 2}
+        tree = json.loads((session / ".coordinator/idea_tree.json").read_text())
+        transcript = session / ".coordinator/messages.jsonl"
+        baseline, = [e["data"] for e in rows if e["type"] == "guard.baseline"]
+        assert baseline["stop_protocol"] == "explicit-v2"
+        finish["pending"] = []
+        with pytest.raises(ValueError, match="frontier"):
+            check_stop(rows, baseline, tree, transcript)
+        finish["pending"] = ["1.3"]
+        tree["meta"]["stop_protocol"] = baseline["stop_protocol"] = "explicit-v1"
+        with pytest.raises(ValueError, match="frontier"):
+            check_stop(rows, baseline, tree, transcript)
+        return
     assert [e["data"]["executor_budget_hints"] for e in rows
             if e["type"] == "guard.baseline"] == [budget_hints]
     notices = [e["data"] for e in rows if e["type"] == "agent.notice"]

@@ -54,7 +54,7 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
     if protocol is None:
         require(not finish and not stop, "Unversioned stop")
         return  # Pre-protocol sessions have no evidence of explicit completion.
-    require(protocol == "explicit-v1" and len(finish) == len(stop) == 1,
+    require(protocol in ("explicit-v1", "explicit-v2") and len(finish) == len(stop) == 1,
             "Missing or duplicate stop decision")
     f, s = finish[0], stop[0]
     decision, outcome = events[f]["data"], events[s]["data"]
@@ -78,12 +78,15 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
     )
     nodes = [v for k, v in tree["nodes"].items() if k != tree["root_id"]]
     pending = [n["id"] for n in nodes if n["status"] == "pending" and not n["children_ids"]]
+    voluntary = {"directions_exhausted", "diminishing_returns"}
+    if protocol == "explicit-v2":
+        voluntary.add("objective_satisfied")
     cycles = sum(n["status"] in ("done", "merged", "pruned", "failed", "needs_retry") for n in nodes)
     require(
         not any(n["status"] == "running" for n in nodes)
         and sorted(pending) == sorted(decision["pending"]) and decision["cycles"] == cycles
         and (reason == "cycle_limit" if cycles >= baseline["cycle_limit"] else
-             not pending and reason in ("directions_exhausted", "diminishing_returns")),
+             reason in voluntary and (protocol == "explicit-v2" or not pending)),
         "Stop disagrees with final frontier",
     )
 
@@ -429,7 +432,9 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
                 == meta["policy_sha256"]
                 == admissions[i]["policy_sha256"]
                 == hashlib.sha256(solution["raw_solution"].encode()).hexdigest()
-                and record["metrics"].get("primary") == scores.get(i),
+                and record["metrics"].get("primary") == scores.get(i)
+                and record["metrics"].get("score", scores.get(i)) == scores.get(i)
+                and record.get("score", scores.get(i)) == scores.get(i),
                 "Wrong graph measurement",
             )
             seen.add(i)

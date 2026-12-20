@@ -236,14 +236,14 @@ class Restricted(Tool):
 
 
 class FinishResearch(Tool):
-    """A coordinator may end the search explicitly after resolving its proposals."""
+    """Record a deliberate stop without changing the proposal tree."""
 
     name = "FinishResearch"
     description = (
-        "Call alone to finish after resolving pending leaves or reaching the cycle cap. "
+        "Call alone to finish. Untried leaves stay pending. "
         "Give a reason and a brief evidence summary. Arbor computes all scores."
     )
-    reasons = ("cycle_limit", "directions_exhausted", "diminishing_returns")
+    reasons = ("cycle_limit", "directions_exhausted", "diminishing_returns", "objective_satisfied")
     input_schema = {
         "type": "object",
         "properties": {
@@ -257,6 +257,20 @@ class FinishResearch(Tool):
     def __init__(self, run: Campaign):
         super().__init__(cwd=str(run.root), persist_results=False)
         self.run = run
+
+    def continuation_hint(self) -> str:
+        from .executor_run import _completed_cycles
+
+        run = self.run
+        if not run.tips:
+            return "No experiment has completed. Use a research tool to prepare or dispatch a leaf."
+        if _completed_cycles(run.tree) >= run.cycle_limit:
+            return "Cycle cap reached. Complete any final review and call FinishResearch alone with cycle_limit."
+        pending = [n.id for n in run.tree.get_pending_leaves()]
+        if pending:
+            return (f"Pending leaves: {pending}. No dispatch occurred on this turn. "
+                    "Use a tool to continue or call FinishResearch alone to stop deliberately.")
+        return "Use the next research tool or call FinishResearch alone for a deliberate stop."
 
     async def execute(self, **args: Any) -> str:
         from .executor_run import _completed_cycles
@@ -272,8 +286,6 @@ class FinishResearch(Tool):
             error = "Run is inconsistent, still active or already closed"
         elif not run.tips:
             error = "No experiment has completed. Dispatch a leaf first"
-        elif cycles < run.cycle_limit and pending:
-            error = f"Dispatch or explicitly prune pending leaves with a reason: {pending}"
         elif (reason == "cycle_limit") != (cycles >= run.cycle_limit):
             error = f"Use cycle_limit only at the cap. Consumed {cycles}/{run.cycle_limit}"
         else:

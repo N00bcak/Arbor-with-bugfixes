@@ -73,6 +73,12 @@ class Dispatch(Tool):
         return "Dispatched"
 
 
+def test_no_stop_hint_before_first_experiment(run):
+    run.tips.clear()
+    hint = FinishResearch(run).continuation_hint()
+    assert "dispatch" in hint and "FinishResearch" not in hint
+
+
 def play(run, *replies, limit=12):
     config = AgentConfig(cwd=str(run.root), auto_git=False, max_turns=limit,
                          agent_label="coordinator", completion_tool="FinishResearch",
@@ -92,11 +98,12 @@ def test_text_cannot_end_research(run, native, text):
     run.tree.add_node(Node("2.6", "2", depth=2))
     agent, result = play(
         run, text,
-        calls(("denied", "FinishResearch", DONE), native=native),
+        calls(("denied", "FinishResearch", dict(DONE, reason="cycle_limit")), native=native),
         calls(("run", "RunExecutor", {"node_id": "2.6"}), native=native),
         calls(("end", "FinishResearch", DONE), native=native),
     )
     assert agent.stop_reason == "finalized" and agent.total_turns == 4
+    assert "2.6" in next(m["content"] for m in agent.messages if m.get("_internal") == "completion_nudge")
     assert result == DONE["summary"] and run.stop_reason == DONE["reason"]
     assert run.tree.get_node("2.6").status == "done"
     assert sum(m.get("_internal") == "completion_nudge" for m in agent.messages) == 1
@@ -138,6 +145,15 @@ def test_open_or_broken_campaign(run, state):
     with pytest.raises(ValueError):
         asyncio.run(FinishResearch(run).execute(**DONE))
     assert run.stop_reason is None
+
+
+@pytest.mark.parametrize("reason", ["directions_exhausted", "diminishing_returns", "objective_satisfied"])
+def test_voluntary_stop_preserves_untried_leaf(run, reason):
+    run.tree.add_node(Node("2.6", "2", depth=2))
+    agent, _ = play(run, calls(("end", "FinishResearch", dict(DONE, reason=reason))))
+    assert agent.stop_reason == "finalized" and run.stop_reason == reason
+    assert run.tree.get_node("2.6").status == "pending"
+    assert run.tree.get_node("2.6").score is None
 
 
 def test_cap_allows_pending_leaf(run):
