@@ -208,11 +208,18 @@ class Restricted(Tool):
                     )
             if len({t["node_id"] for t in tasks}) != len(tasks):
                 return self.deny("Use a distinct node_id for each task")
-        if name in ("RunExecutor", "RunExecutorParallel", "ResumeExecutor", "TreePrune"):
-            run.phase = "observe"
-        if name in ("RunExecutor", "ResumeExecutor", "RunExecutorParallel"):
+        if name == "TreePrune" and run.tree.get_node(args.get("node_id")) is None:
+            return self.deny("Unknown node_id. Check TreeView before pruning.")
+        dispatch = name in ("RunExecutor", "ResumeExecutor", "RunExecutorParallel")
+        if dispatch:
             run.begin_dispatch = True
         result = await self.inner.execute(**args)
+        if dispatch and run.begin_dispatch:
+            # Campaign.start clears the flag only after accepting a real worktree.
+            run.event("denied", tool=name, reason="No executor started")
+            return ToolRejection(result)
+        if name == "TreePrune":
+            run.phase = "observe"
         if run.role_prompts and name == "LoadSkill":
             from ..jtr_prompts import skill_instructions
             result = skill_instructions(result)

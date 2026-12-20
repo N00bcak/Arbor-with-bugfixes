@@ -249,6 +249,20 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
             ToolCall("missing", "RunExecutorParallel", {"tasks": [{"node_id": "1.1"}, {}]})
         ])
         assert denied.is_error and "tasks[1].node_id" in denied.content
+        invalid, = await agent._execute_tools([
+            ToolCall("strategy", "RunExecutorParallel",
+                     {"tasks": [{"node_id": "1"}, {"node_id": "1.1"}]})
+        ])
+        assert invalid.is_error and "at depth 1" in invalid.content
+        assert orchestrator.tree.guard.phase == "draft"
+        unknown, = await agent._execute_tools([
+            ToolCall("missing-node", "RunExecutor", {"node_id": "missing"})
+        ])
+        assert unknown.is_error
+        missing, = await agent._execute_tools([
+            ToolCall("missing-prune", "TreePrune", {"node_id": "missing", "reason": "test"})
+        ])
+        assert missing.is_error
         assert orchestrator.tree.guard.phase == "draft"
         assert not orchestrator.tree.guard.live
         assert all(orchestrator.tree.get_node(n).status == "pending" for n in ("1.1", "1.2"))
@@ -331,7 +345,7 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
     events = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
     budgets = [e["data"] for e in events if e["type"] == "guard.budget"]
     assert [e["data"]["ok"] for e in events if e["type"] == "tool.end"
-            and e["data"]["name"] == "RunExecutorParallel"] == [False]
+            and e["data"]["name"] == "RunExecutorParallel"] == [False, False]
     assert budgets[-1]["scope"] == "coordinator"
     assert [e["data"]["role_prompts"] for e in events if e["type"] == "guard.baseline"] == [
         role_prompts

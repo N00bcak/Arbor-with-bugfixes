@@ -287,6 +287,7 @@ class Campaign:
             raise RuntimeError("Executor started from the wrong commit")
         # Repairing an incomplete member keeps the original parallel comparison.
         if self.begin_dispatch:
+            self.phase = "observe"
             if number == 1 or node not in self.batch:
                 self.batch.clear()
                 self.event("batch", incumbent=self.incumbent)
