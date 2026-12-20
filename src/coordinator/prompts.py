@@ -14,6 +14,13 @@ from .config import CoordinatorConfig
 
 def build_coordinator_system_prompt(config: CoordinatorConfig) -> str:
     """Build the full system prompt from sections."""
+    if config.jtr_guardrails and config.jtr_role_prompts:
+        from .jtr_prompts import coordinator_contract
+
+        return "\n\n".join((
+            _identity_section(), coordinator_contract(config),
+            _arbor_cycle_protocol_section(config), _tree_section(config),
+        ))
     sections = [
         _identity_section(),
         _plugin_preamble_inject(config),
@@ -323,6 +330,9 @@ def _arbor_cycle_protocol_section(config: CoordinatorConfig) -> str:
 
     ideate_body = _ideate_body_section(config)
     if config.jtr_guardrails:
+        if config.jtr_role_prompts:
+            from .jtr_prompts import IDEATE
+            ideate_body = IDEATE
         check = ("repeat evaluation on the same 20 development queries" if os.getenv("JTR_PROTOCOL")=="dev20-repeat" else "held-out evaluation")
         return f"""# Arbor Cycle Research Protocol
 

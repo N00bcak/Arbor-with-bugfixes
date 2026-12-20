@@ -36,6 +36,18 @@ the normal-completion audit. The audit matches new `guard.finish` and
 their original integrity checks. A valid stop proves protocol compliance,
 not the quality of the coordinator's scientific judgement.
 
+## Optional role prompts
+
+Set `jtr_role_prompts: true` in the campaign YAML to test shorter prompts
+aligned with the restricted tools. The default is false. The
+`guard.baseline` event records the selection. This is a prompt intervention,
+so keep results separate. The role prompts retain the idea drafting skill,
+the four proposal fields and the existing experimental protocol. They use
+the tool result as evidence of loading the skill, omit requests for a
+private reasoning receipt and explain policy editing and scratch storage.
+They give the coordinator an example of a parallel call with one node ID
+per task. They do not grant additional tools or change judge access.
+
 ## Evaluation protocol
 
 By default the comparison uses a separate held-out judge. Set

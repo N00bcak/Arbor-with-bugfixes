@@ -387,18 +387,23 @@ async def _build_and_run_executor_agent(
         if resume and extra_turns and not getattr(tree, "guard", None):
             executor_config.max_turns += extra_turns
 
-        system_prompt = build_system_prompt(executor_config, plugin=config.plugin)
+        guard = getattr(tree, "guard", None)
+        if guard and guard.role_prompts:
+            from ..jtr_prompts import executor_contract
+            system_prompt = executor_contract(config)
+        else:
+            system_prompt = build_system_prompt(executor_config, plugin=config.plugin)
         tools = get_all_tools(
             cwd=str(worktree_path),
             workspace_dir=executor_config.workspace_dir,
             config=executor_config,
         )
 
-        guard = getattr(tree, "guard", None)
         if guard:
             from .jtr import restrict
 
             tools = restrict(tools, guard, guard.live[node_id])
+        if guard and not guard.role_prompts:
             system_prompt += (
                 "\nGuarded JTR: Edit, Write, Bash and RunTraining can change the policy. Shell tests use an offline, "
                 "writable policy copy in the shell working directory. Successful shell edits and results/ persist per attempt. Use Evaluate "
@@ -424,6 +429,11 @@ async def _build_and_run_executor_agent(
             workspace_dir=executor_config.workspace_dir,
             **({"trace_child": True} if guard else {}),
         )
+        if guard and guard.role_prompts:
+            executor_tool.description = (
+                "Delegate a bounded subtask within this same attempt. The child shares "
+                "your policy and tools and cannot start an independent experiment."
+            )
         agent.tools[executor_tool.name] = executor_tool
 
         # ── Build prompt with auto-injected eval info ───────────────────
@@ -443,7 +453,7 @@ async def _build_and_run_executor_agent(
             ancestor_insights=ancestor_insights,
             eval_info=eval_info,
             additional_context=merged_context,
-            **({"guarded": True} if guard else {}),
+            **({"guarded": True, "role_prompts": guard.role_prompts} if guard else {}),
         )
 
         log.info(

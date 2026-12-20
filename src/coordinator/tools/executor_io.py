@@ -58,6 +58,14 @@ def _get_eval_info(tree: "IdeaTree", *, worktree_cwd: str | None = None, node_id
     are substituted so the executor gets ready-to-run commands.
     """
     meta = tree.meta
+    if getattr(getattr(tree, "guard", None), "role_prompts", False):
+        return (
+            "## Evaluation Info\n\n"
+            f"Baseline: {meta.get('baseline_score')}. Current trunk: {meta.get('trunk_score')}. "
+            "Maximize the raw dev score. Call Evaluate() with no arguments. "
+            "Arbor handles promotion checks separately."
+            + (f"\nDataset info: {meta['dataset_info']}" if meta.get("dataset_info") else "")
+        )
     parts: list[str] = []
 
     def _sub(cmd: str) -> str:
@@ -106,9 +114,11 @@ def _build_executor_prompt(
     eval_info: str,
     additional_context: str | None,
     guarded: bool = False,
+    role_prompts: bool = False,
 ) -> str:
     """Build the user message for a executor."""
     parts = [
+        "## Codebase\n\nUse the repository root." if role_prompts else
         f"## Codebase\n\nWorking directory: {worktree_path}",
         (
             "Use relative file paths. Shell commands see an isolated copy in the shell working directory. "
@@ -170,8 +180,9 @@ def _build_executor_prompt(
         "**Do not stop after describing what you will do. If you say you will "
         "write, edit, train, or evaluate something, call the appropriate tool "
         "in that same turn or the next turn before reporting completion.**\n\n"
-        f"**Result directory**: Save results to `results/{node.id}-<brief-description>/` "
-        f"to avoid overwriting other experiments."
+        + ("For optional scratch files use Bash under results/." if role_prompts else
+           f"**Result directory**: Save results to `results/{node.id}-<brief-description>/` "
+           f"to avoid overwriting other experiments.")
     )
 
     return "\n\n".join(parts)

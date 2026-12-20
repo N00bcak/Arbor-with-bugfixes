@@ -79,13 +79,15 @@ print(json.dumps(dict(score=v * {scale},total=20)))
 
 
 @pytest.mark.parametrize("repeat,late", [(False, False), (True, False), (True, True)])
-def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
+@pytest.mark.parametrize("role_prompts", [False, True])
+def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
     """Exercise real worktrees, parallel attempts, retry, merge, Unix transport and audit."""
     repo = setup
     monkeypatch.setenv("JTR_JOB_END", str(int(time.time()) + 57600))
     monkeypatch.setenv("JTR_PROTOCOL", "dev20-repeat" if repeat else "heldout")
     judge = Judge(tmp_path, "101", git(repo, "rev-parse", "HEAD"))
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
+    conf.jtr_role_prompts = role_prompts
     conf.cwd = str(repo)
     session = repo / ".arbor/sessions/run_01"
     conf.workspace_dir = str(session)
@@ -117,6 +119,19 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
                 "git branch --show-current" not in prompt and "Call Evaluate" in prompt
             )
             assert agent.config.max_turns == conf.executor_max_turns
+            if role_prompts:
+                assert POLICY in agent.system_prompt
+                assert str(a.path) not in prompt
+                assert "Evaluation command" not in prompt
+                assert "budget_stage" not in agent.system_prompt
+                assert "results/" in prompt and "Evaluate()" in prompt
+                for name in ("Read", "Edit", "Write"):
+                    schema = tools[name].to_api_schema()
+                    assert "absolute" not in json.dumps(schema).lower()
+                for name in ("Bash", "RunTraining"):
+                    schema = tools[name].input_schema
+                    assert set(schema["properties"]) == {"command", "timeout"}
+                assert "same attempt" in tools["Executor"].description
             expired.append(tools["Evaluate"])
             assert "RunTraining" in tools and "Bash" in tools
             assert (
@@ -181,6 +196,16 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
             and "Edit" not in tools
         )
         assert "Arbor runs the final test automatically" in agent.system_prompt
+        if role_prompts:
+            assert "LOAD_RECEIPT" not in agent.system_prompt
+            assert "reasoning trace" not in agent.system_prompt
+            assert "budget_stage" not in agent.system_prompt
+            assert 'tasks=[{"node_id":"1.1"},{"node_id":"2.1"}]' in agent.system_prompt
+            assert "FinishResearch" in agent.system_prompt
+            assert tools["RunExecutorParallel"].input_schema["properties"]["tasks"]["maxItems"] == 2
+        else:
+            assert "LOAD_RECEIPT" in agent.system_prompt
+            assert tools["RunExecutorParallel"].input_schema["properties"]["tasks"]["maxItems"] == 4
         assert "update trunk_score via TreeSetMeta" not in agent.system_prompt
         assert "fixture" in await tools["Read"].execute(file_path="README.md")
         assert "README.md" in await tools["Glob"].execute(pattern="*.md")
@@ -199,7 +224,9 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
         add = tools["TreeAddNode"].execute
         assert (await add(parent_id="ROOT", hypothesis=hypothesis)).startswith("Error")
         await tools["TreeView"].execute(format="constraints")
-        await tools["LoadSkill"].execute(skill_name="idea_drafting")
+        skill = await tools["LoadSkill"].execute(skill_name="idea_drafting")
+        assert "First-Principles Probe" in skill and "Pre-Submission Self-Check" in skill
+        assert ("in your reasoning trace" in " ".join(skill.split())) != role_prompts
         assert (
             await add(
                 parent_id="ROOT",
@@ -288,6 +315,9 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
     events = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
     budgets = [e["data"] for e in events if e["type"] == "guard.budget"]
     assert budgets[-1]["scope"] == "coordinator"
+    assert [e["data"]["role_prompts"] for e in events if e["type"] == "guard.baseline"] == [
+        role_prompts
+    ]
     assert budgets[-1]["limit_seconds"] == 45360
     assert sum(b["limit_seconds"] == 2400 for b in budgets) == 3
     assert all(b["elapsed_seconds"] == b["charged_seconds"] for b in budgets)

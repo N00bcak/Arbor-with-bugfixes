@@ -80,6 +80,8 @@ class Campaign:
         self.broken = False
         self.stop_reason: str | None = None
         self.cycle_limit = config.max_cycles
+        self.role_prompts = config.jtr_role_prompts
+        self.parallel = min(config.budget_policy.max_parallel_executors or 4, 4)
 
     def event(self, name: str, **data: Any) -> None:
         """Persist the authority decision separately from model-supplied text."""
@@ -261,6 +263,7 @@ class Campaign:
             "baseline",
             stop_protocol="explicit-v1",
             cycle_limit=self.cycle_limit,
+            role_prompts=self.role_prompts,
             commit=self.incumbent,
             dev=self.dev.call,
             test=self.test.call,

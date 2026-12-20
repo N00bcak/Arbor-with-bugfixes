@@ -86,6 +86,10 @@ class Restricted(Tool):
                 "GitMergeBranch": "Verify an eligible executor on the configured comparison split and promote if better.",
             }[self.name]
 
+        if campaign.role_prompts:
+            from ..jtr_prompts import describe
+            describe(self, campaign.parallel)
+
     def deny(self, reason: str) -> str:
         """Record denied operations without executing them."""
         self.run.event("denied", tool=self.name, reason=reason)
@@ -213,6 +217,9 @@ class Restricted(Tool):
         if name in ("RunExecutor", "ResumeExecutor", "RunExecutorParallel"):
             run.begin_dispatch = True
         result = await self.inner.execute(**args)
+        if run.role_prompts and name == "LoadSkill":
+            from ..jtr_prompts import skill_instructions
+            result = skill_instructions(result)
         if name == "TreeView" and args.get("format") == "constraints":
             run.phase = "constraints"
         if (
