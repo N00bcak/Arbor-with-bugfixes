@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +18,34 @@ def require(ok: bool, reason: str) -> None:
         raise ValueError(reason)
 
 
-def check_stop(events: list[dict], baseline: dict, tree: dict) -> None:
+def check_finish_transcript(path: Path, reason: str) -> None:
+    """The shutdown checkpoint must include the actual terminal exchange."""
+    error = "Missing or inconsistent finish transcript"
+    require(path.is_file(), error)
+    with path.open(encoding="utf-8") as stream:
+        tail = deque(map(json.loads, stream), maxlen=2)
+    require(len(tail) == 2, error)
+    request, response = tail
+    require(request["role"] == "assistant" and response["role"] == "user"
+            and isinstance(request["content"], list)
+            and isinstance(response["content"], list) and len(response["content"]) == 1, error)
+    calls = [b for b in request["content"] if b["type"] in ("function_call", "tool_use")]
+    require(len(calls) == 1 and calls[0]["name"] == "FinishResearch", error)
+    call, result = calls[0], response["content"][0]
+    if call["type"] == "function_call":
+        key, args = call["call_id"], call["arguments"]
+        if isinstance(args, str):
+            args = json.loads(args)
+    else:
+        key, args = call["id"], call["input"]
+    require(isinstance(key, str) and key.strip() and isinstance(args, dict)
+            and set(args) == {"reason", "summary"} and args["reason"] == reason
+            and isinstance(args["summary"], str) and args["summary"].strip()
+            and result["type"] == "tool_result" and result["tool_use_id"] == key
+            and not result.get("is_error") and result["content"], error)
+
+
+def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path) -> None:
     """Reconcile the host's stop decision with the persisted frontier."""
     protocol = baseline.get("stop_protocol")
     require(protocol == tree["meta"].get("stop_protocol"), "Stop protocol mismatch")
@@ -31,6 +59,14 @@ def check_stop(events: list[dict], baseline: dict, tree: dict) -> None:
     f, s = finish[0], stop[0]
     decision, outcome = events[f]["data"], events[s]["data"]
     reason = decision["reason"]
+    actions = [(i, e) for i, e in enumerate(events)
+               if e["type"] in ("tool.start", "tool.end") and e["data"]["agent"] == "coordinator"]
+    require(len(actions) >= 2, "Missing finish events")
+    (start, begin), (end, done) = actions[-2:]
+    require(start < f < end < s and begin["type"] == "tool.start" and done["type"] == "tool.end"
+            and begin["data"]["name"] == done["data"]["name"] == "FinishResearch"
+            and done["data"]["ok"] is True, "Inconsistent finish events")
+    check_finish_transcript(transcript, reason)
     require(
         f < s < next(i for i, event in enumerate(events) if event["type"] == "guard.final")
         and any(e["type"] == "guard.tip" for e in events[:f])
@@ -177,7 +213,7 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
         and requests.keys() == receipts.keys(),
         "Missing lifecycle evidence",
     )
-    check_stop(events, baseline, tree)
+    check_stop(events, baseline, tree, session / ".coordinator/messages.jsonl")
     require(
         len(rows) == 3 * final["calls"] and 3 <= final["calls"] <= 250,
         "Call count mismatch",

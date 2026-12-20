@@ -32,9 +32,12 @@ An unresolved stall, exhausted provider recovery or exhausted coordinator
 turns records an unsuccessful exit and skips final evaluation. A time
 cutoff still attempts final evaluation and records `timeout`, which fails
 the normal-completion audit. The audit matches new `guard.finish` and
-`guard.stop` events to the tree. Older sessions lack this proof and retain
-their original integrity checks. A valid stop proves protocol compliance,
-not the quality of the coordinator's scientific judgement.
+`guard.stop` events to the tree. It also checks the last coordinator tool
+events and the final call, reason and paired successful result in
+`.coordinator/messages.jsonl`. A stale checkpoint fails this check.
+Older sessions lack this proof and retain their original integrity checks.
+This check covers the terminal exchange. It cannot establish the quality of
+the scientific judgement or the completeness of earlier compacted history.
 
 ## Optional role prompts
 

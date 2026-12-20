@@ -336,6 +336,14 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
                      {"reason": "directions_exhausted", "summary": "Finished"})
         ])
         assert not response.is_error
+        # The scripted run replaces Agent.run, including its message recorder.
+        agent.messages = [
+            {"role": "assistant", "content": [{
+                "type": "tool_use", "id": "finish", "name": "FinishResearch",
+                "input": {"reason": "directions_exhausted", "summary": "Finished"},
+            }]},
+            {"role": "user", "content": [response.to_content_block()]},
+        ]
         agent.stop_reason = "finalized"
         return response.content
 
@@ -856,3 +864,25 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch):
     ids = ["read", "view", "load", "strategy", "leaf", "dispatch", "finish"]
     assert [b["call_id"] for b in blocks if b["type"] == "function_call"] == ids
     assert [b["tool_use_id"] for b in blocks if b["type"] == "tool_result"] == ids
+
+    # Simulate a stale checkpoint, a mismatched tool ID and a missing tool.end.
+    transcript = session / ".coordinator/messages.jsonl"
+    original = transcript.read_bytes()
+    transcript.write_text("".join(json.dumps(m) + "\n" for m in messages[:-2]))
+    with pytest.raises(ValueError, match="finish transcript"):
+        audit(tmp_path, "101")
+    messages[-1]["content"][0]["tool_use_id"] = "other"
+    transcript.write_text("".join(json.dumps(m) + "\n" for m in messages))
+    with pytest.raises(ValueError, match="finish transcript"):
+        audit(tmp_path, "101")
+    transcript.write_bytes(original)
+    journal = session / "events.jsonl"
+    saved = journal.read_bytes()
+    journal.write_text("".join(
+        json.dumps(e) + "\n" for e in rows
+        if e["type"] != "tool.end" or e["data"]["name"] != "FinishResearch"
+    ))
+    with pytest.raises(ValueError, match="finish events"):
+        audit(tmp_path, "101")
+    journal.write_bytes(saved)
+    assert audit(tmp_path, "101") == 4
