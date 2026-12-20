@@ -773,3 +773,86 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
     assert not any(e["type"] == "guard.final" for e in events)
     if failure == "stalled":
         assert [e["data"]["nudge"] for e in events if e["type"] == "agent.continue"] == [1, 2, 3]
+
+
+def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch):
+    """Replay text after an accepted leaf through real agents, Git, synthetic judge and audit."""
+    from types import SimpleNamespace
+    from arbor.core.llm.openai_responses import OpenAIResponsesProvider
+
+    monkeypatch.setenv("JTR_JOB_END", str(int(time.time()) + 57600))
+    monkeypatch.setenv("JTR_PROTOCOL", "dev20-repeat")
+    session = setup / ".arbor/sessions/run_01"
+    conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
+    conf.cwd, conf.workspace_dir, conf.task = str(setup), str(session), "Optimize"
+    conf.max_cycles, conf.jtr_role_prompts = 1, True
+    judge = Judge(tmp_path, "101", git(setup, "rev-parse", "HEAD"))
+    bus = EventBus()
+    log = JsonlFileLogger(session / "events.jsonl")
+    log.attach(bus)
+
+    def call(key, name, **args):
+        return dict(type="function_call", call_id=key, name=name, arguments=json.dumps(args))
+
+    def message(text):
+        return dict(type="message", role="assistant", content=[dict(type="output_text", text=text)])
+
+    idea = "Mechanism: adjust. Hypothesis: improvement. Observable: score. Conflicts: none."
+    coordinator = iter([
+        call("read", "Read", file_path="README.md"),
+        call("view", "TreeView", format="constraints"),
+        call("load", "LoadSkill", skill_name="idea_drafting"),
+        call("strategy", "TreeAddNode", parent_id="ROOT", hypothesis=idea),
+        call("leaf", "TreeAddNode", parent_id="1", hypothesis=idea),
+        message("Now dispatching 1.1."),
+        call("dispatch", "RunExecutor", node_id="1.1"),
+        call("finish", "FinishResearch", reason="cycle_limit", summary="No improvement."),
+    ])
+    executor = iter([
+        call("policy", "Read", file_path=POLICY),
+        call("edit", "Write", file_path=POLICY, content="0.75"),
+        call("measure", "Evaluate"),
+        message("Score 999"),
+    ])
+    parser = object.__new__(OpenAIResponsesProvider)
+
+    class Replay(Provider):
+        model = "offline-fixture"
+
+        async def create(self, **kwargs):
+            tools = {t["name"] for t in kwargs.get("tools") or []}
+            if not tools:
+                return await super().create(**kwargs)
+            item = next(coordinator if "FinishResearch" in tools else executor)
+            raw = SimpleNamespace(output=[item], model=self.model, status="completed")
+            return parser._parse_response(raw, strict=True)
+
+    orchestrator = CoordinatorOrchestrator(conf, Replay(), bus)
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        address = str(Path(tmp) / "judge")
+        monkeypatch.setenv("ARBOR_JTR_SOCKET", address)
+        with socketserver.UnixStreamServer(address, Handler) as server:
+            server.judge = judge
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                asyncio.run(orchestrator.run())
+            finally:
+                server.shutdown()
+                thread.join()
+                log.close()
+    assert next(coordinator, None) is next(executor, None) is None
+    assert orchestrator.tree.get_node("1.1").score == 0.75
+    assert git(setup, "show", f"trunk:{POLICY}") == "1"
+    assert audit(tmp_path, "101") == 4
+    rows = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
+    assert [e["type"] for e in rows if e["type"] in {
+        "agent.continue", "guard.start", "guard.verified", "guard.finish",
+        "guard.stop", "guard.final", "session.end",
+    }] == ["agent.continue", "guard.start", "guard.verified", "guard.finish",
+           "guard.stop", "guard.final", "session.end"]
+    messages = list(map(json.loads, (session / ".coordinator/messages.jsonl").read_text().splitlines()))
+    blocks = [b for m in messages if isinstance(m["content"], list) for b in m["content"]]
+    ids = ["read", "view", "load", "strategy", "leaf", "dispatch", "finish"]
+    assert [b["call_id"] for b in blocks if b["type"] == "function_call"] == ids
+    assert [b["tool_use_id"] for b in blocks if b["type"] == "tool_result"] == ids
