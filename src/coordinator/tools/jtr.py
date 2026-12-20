@@ -8,7 +8,7 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-from ...core.tools.base import Tool
+from ...core.tools.base import Tool, ToolRejection
 from ..jtr import POLICY, Attempt, Campaign, git
 
 
@@ -93,7 +93,7 @@ class Restricted(Tool):
     def deny(self, reason: str) -> str:
         """Record denied operations without executing them."""
         self.run.event("denied", tool=self.name, reason=reason)
-        return "Error: " + reason
+        return ToolRejection("Error: " + reason)
 
     def relative(self, path: str) -> str:
         """Reject absolute escapes and all symlinks before handing paths to tools."""
@@ -195,25 +195,21 @@ class Restricted(Tool):
             not isinstance(args.get("reason"), str) or not args["reason"].strip()
         ):
             return self.deny("TreePrune requires a nonempty reason")
-        if name in (
-            "RunExecutor",
-            "RunExecutorParallel",
-            "ResumeExecutor",
-            "TreePrune",
-        ):
-            run.phase = "observe"
-            if name == "RunExecutorParallel":
-                tasks = args.get("tasks")
-                if (
-                    not isinstance(tasks, list)
-                    or not 2 <= len(tasks) <= 4
-                    or any(
-                        not isinstance(t, dict) or not isinstance(t.get("node_id"), str)
-                        for t in tasks
+        if name == "RunExecutorParallel":
+            tasks = args.get("tasks")
+            if not isinstance(tasks, list) or not 2 <= len(tasks) <= 4:
+                return self.deny("Provide 2 to 4 tasks or use RunExecutor for one leaf")
+            for i, task in enumerate(tasks):
+                if (not isinstance(task, dict) or not isinstance(task.get("node_id"), str)
+                        or not task["node_id"].strip()):
+                    return self.deny(
+                        f"tasks[{i}].node_id must be a nonempty string. "
+                        'Use assigned IDs, e.g. tasks=[{"node_id":"1.1"},{"node_id":"1.2"}]'
                     )
-                    or len({t["node_id"] for t in tasks}) != len(tasks)
-                ):
-                    return self.deny("Distinct executor tasks required")
+            if len({t["node_id"] for t in tasks}) != len(tasks):
+                return self.deny("Use a distinct node_id for each task")
+        if name in ("RunExecutor", "RunExecutorParallel", "ResumeExecutor", "TreePrune"):
+            run.phase = "observe"
         if name in ("RunExecutor", "ResumeExecutor", "RunExecutorParallel"):
             run.begin_dispatch = True
         result = await self.inner.execute(**args)
@@ -296,7 +292,8 @@ class Evaluate(Tool):
         """Never accept user-selected identity, worktree, command, or split."""
         a = self.attempt
         if args or self.run.live.get(a.node) is not a:
-            return "Error: invalid or expired attempt"
+            self.run.event("denied", tool=self.name, reason="invalid or expired attempt")
+            return ToolRejection("Error: invalid or expired attempt")
         if git(a.path, "status", "--porcelain", "--", POLICY):
             git(a.path, "add", "--", POLICY)
             git(a.path, "commit", "-q", "-m", f"Measure {a.node}", "--", POLICY)

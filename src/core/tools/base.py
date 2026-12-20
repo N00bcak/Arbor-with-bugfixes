@@ -11,6 +11,10 @@ from typing import Any, Callable
 PathAuthorizer = Callable[[str], str | None]
 
 
+class ToolRejection(str):
+    """An explicit refusal by a tool, distinguishable from arbitrary file or shell text."""
+
+
 class Tool(ABC):
     """Base class every tool must inherit from.
 

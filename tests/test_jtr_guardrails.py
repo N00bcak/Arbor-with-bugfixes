@@ -244,6 +244,14 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         ).startswith("Error")
         run = tools["RunExecutorParallel"].execute
         assert (await run(tasks=[{"node_id": "1.1"}] * 2)).startswith("Error")
+        assert orchestrator.tree.guard.phase == "draft"
+        denied, = await agent._execute_tools([
+            ToolCall("missing", "RunExecutorParallel", {"tasks": [{"node_id": "1.1"}, {}]})
+        ])
+        assert denied.is_error and "tasks[1].node_id" in denied.content
+        assert orchestrator.tree.guard.phase == "draft"
+        assert not orchestrator.tree.guard.live
+        assert all(orchestrator.tree.get_node(n).status == "pending" for n in ("1.1", "1.2"))
         combined = await run(tasks=[{"node_id": "1.1"}, {"node_id": "1.2"}])
         if role_prompts:
             assert "1/2 with verified dev scores" in combined
@@ -322,6 +330,8 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
     assert len(expired) == 3
     events = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
     budgets = [e["data"] for e in events if e["type"] == "guard.budget"]
+    assert [e["data"]["ok"] for e in events if e["type"] == "tool.end"
+            and e["data"]["name"] == "RunExecutorParallel"] == [False]
     assert budgets[-1]["scope"] == "coordinator"
     assert [e["data"]["role_prompts"] for e in events if e["type"] == "guard.baseline"] == [
         role_prompts

@@ -19,7 +19,7 @@ from .config import AgentConfig
 from .context import ContextManager
 from .experiment import ExperimentTracker, GitManager
 from .llm.base import LLMProvider, LLMResponse, ThinkingBlock, ToolCall, ToolResultBlock
-from .tools.base import Tool
+from .tools.base import Tool, ToolRejection
 
 log = logging.getLogger(__name__)
 
@@ -755,18 +755,21 @@ class Agent:
 
         try:
             output = await tool.execute(**tc.input)
+            rejected = isinstance(output, ToolRejection)
+            if rejected:
+                output = str(output)
             # Smart result handling: persist large results, truncate as fallback
             output = tool.process_result(output)
-            _print_tool_result(tc.name, output)
+            _print_tool_result(tc.name, output, is_error=rejected)
             self._emit_event("tool.end", {
                 "name": tc.name,
-                "ok": True,
+                "ok": not rejected,
                 "duration": round(time.monotonic() - t0, 3),
                 "output_preview": _preview(output),
                 "agent": self.config.agent_label,
                 "node_id": self.config.node_id,
             })
-            return ToolResultBlock(tool_use_id=tc.id, content=output)
+            return ToolResultBlock(tool_use_id=tc.id, content=output, is_error=rejected)
         except asyncio.CancelledError:
             # A judge receipt may exist even though the agent never got the result.
             self._emit_event("tool.end", {
