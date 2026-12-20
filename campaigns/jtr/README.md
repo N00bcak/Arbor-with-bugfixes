@@ -54,6 +54,18 @@ and the final report. The parallel summary counts verified scores and
 the retry hint reflects the attempt limit. These display changes do not
 alter the relative promotion threshold, tool permissions or judge access.
 
+Set `jtr_executor_budget_hints: true` in the campaign YAML to test a
+separate prompt intervention. The default is false. Before each parent
+executor turn, Arbor shows the turn number and how many more replies
+are possible. With the adjusted clock enabled it also shows approximate
+seconds left under the tightest executor, shared search or allocation
+limit. The value is a snapshot taken before inference. Retries can
+reuse the snapshot. The last reminder explains that an executor must
+return a text report to finish. The coordinator and nested assistants
+receive no such reminders. Read `guard.baseline.executor_budget_hints`
+and `agent.notice` events for attribution. This option adds no turns,
+calls or time and never accepts an unreported measurement.
+
 Independently, `JTR_COMPACT_SKILLS=1` enables a wire-only experiment
 for guarded Responses calls. Older byte-identical `idea_drafting`
 results in the same request become short references. The newest full

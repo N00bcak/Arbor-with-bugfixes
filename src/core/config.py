@@ -72,6 +72,7 @@ class AgentConfig(ProxyModel):
     # Event attribution: which tree node / agent these emissions belong to.
     node_id: str = Field(default="", exclude=True, repr=False)
     agent_label: str = Field(default="agent", exclude=True, repr=False)
+    turn_notice: Callable[[int, int], str] | None = Field(default=None, exclude=True, repr=False)
     # Callback drained between turns; returns fresh user messages to inject
     # (used by the live dashboard to forward typed-in questions).
     inter_turn_user_messages: Callable[[], list[str]] | None = Field(

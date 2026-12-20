@@ -783,7 +783,8 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
         assert [e["data"]["nudge"] for e in events if e["type"] == "agent.continue"] == [1, 2, 3]
 
 
-def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch):
+@pytest.mark.parametrize("budget_hints", [False, True])
+def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget_hints):
     """Replay text after an accepted leaf through real agents, Git, synthetic judge and audit."""
     from types import SimpleNamespace
     from arbor.core.llm.openai_responses import OpenAIResponsesProvider
@@ -794,6 +795,9 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch):
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
     conf.cwd, conf.workspace_dir, conf.task = str(setup), str(session), "Optimize"
     conf.max_cycles, conf.jtr_role_prompts = 1, True
+    assert not conf.jtr_executor_budget_hints
+    conf.jtr_executor_budget_hints = budget_hints
+    conf.executor_max_turns = 4
     judge = Judge(tmp_path, "101", git(setup, "rev-parse", "HEAD"))
     bus = EventBus()
     log = JsonlFileLogger(session / "events.jsonl")
@@ -823,6 +827,7 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch):
         message("Score 999"),
     ])
     parser = object.__new__(OpenAIResponsesProvider)
+    hints = []
 
     class Replay(Provider):
         model = "offline-fixture"
@@ -831,6 +836,10 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch):
             tools = {t["name"] for t in kwargs.get("tools") or []}
             if not tools:
                 return await super().create(**kwargs)
+            if "Evaluate" in tools:
+                last = kwargs["messages"][-1]
+                if last.get("_internal") == "turn_notice":
+                    hints.append(last["content"])
             item = next(coordinator if "FinishResearch" in tools else executor)
             raw = SimpleNamespace(output=[item], model=self.model, status="completed")
             return parser._parse_response(raw, strict=True)
@@ -854,6 +863,16 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch):
     assert git(setup, "show", f"trunk:{POLICY}") == "1"
     assert audit(tmp_path, "101") == 4
     rows = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
+    assert [e["data"]["executor_budget_hints"] for e in rows
+            if e["type"] == "guard.baseline"] == [budget_hints]
+    notices = [e["data"] for e in rows if e["type"] == "agent.notice"]
+    assert [n["notice"] for n in notices] == hints
+    assert [n["node_id"] for n in notices] == ["1.1"] * (4 if budget_hints else 0)
+    if budget_hints:
+        for turn, note in enumerate(hints, 1):
+            assert f"turn {turn}/4" in note and "s available" in note
+        assert "Only a text report" in hints[-1]
+        assert "Only a text report" not in hints[-2]
     assert [e["type"] for e in rows if e["type"] in {
         "agent.continue", "guard.start", "guard.verified", "guard.finish",
         "guard.stop", "guard.final", "session.end",

@@ -400,6 +400,9 @@ async def _build_and_run_executor_agent(
             executor_config.max_turns += extra_turns
 
         guard = getattr(tree, "guard", None)
+        if guard and guard.executor_budget_hints:
+            from ..jtr_prompts import executor_budget_notice
+            executor_config.turn_notice = executor_budget_notice
         if guard and guard.role_prompts:
             from ..jtr_prompts import executor_contract
             system_prompt = executor_contract(config)

@@ -151,6 +151,19 @@ def executor_lane(fn):
     return wrapped
 
 
+def remaining_seconds() -> int | None:
+    """Snapshot the current executor, shared search and allocation limits, without rescheduling."""
+    clock, lane = _current.get(), _lane.get()
+    if clock is None or lane is None:
+        return None
+    end = now()
+    limits = [clock.hard_end - end]
+    for scope, start, limit in clock.timers.values():
+        if scope is lane or scope is clock.root:
+            limits.append(limit - (end - start) + clock.credit(scope, start, end))
+    return max(0, int(min(limits)))
+
+
 async def executor_run(run, prompt, limit):
     clock = _current.get()
     if clock is None:

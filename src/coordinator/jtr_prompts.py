@@ -63,6 +63,19 @@ gain. Request promotion before starting a fresh batch. Interpret results
 and record insights even when a hypothesis loses."""
 
 
+def executor_budget_notice(turn: int, limit: int) -> str:
+    """An informational prompt. Never grant time, change caps or select an action."""
+    from ..core.research_time import remaining_seconds
+
+    seconds = remaining_seconds()
+    note = f"[Arbor] Executor turn {turn}/{limit}. Remaining turns after this one = {limit - turn}."
+    if seconds is not None:
+        note += f" About {seconds}s available across time limits. Successful inference counts."
+    if turn == limit:
+        return note + " Only a text report without tool calls can finish on this turn."
+    return note + " Reserve a text-only turn to report after Evaluate on the final policy."
+
+
 def executor_contract(config) -> str:
     return f"""You implement one assigned research idea on an isolated branch.
 Read README.md and the existing policy first. Keep the hypothesis fixed.

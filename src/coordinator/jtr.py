@@ -83,6 +83,7 @@ class Campaign:
         self.stop_reason: str | None = None
         self.cycle_limit = config.max_cycles
         self.role_prompts = config.jtr_role_prompts
+        self.executor_budget_hints = config.jtr_executor_budget_hints
         self.parallel = min(config.budget_policy.max_parallel_executors or 4, 4)
 
     def event(self, name: str, **data: Any) -> None:
@@ -273,6 +274,7 @@ class Campaign:
             stop_protocol="explicit-v1",
             cycle_limit=self.cycle_limit,
             role_prompts=self.role_prompts,
+            executor_budget_hints=self.executor_budget_hints,
             compact_skills=os.getenv("JTR_COMPACT_SKILLS") == "1",
             response_read_seconds=os.getenv("JTR_RESPONSE_READ_SECONDS"),
             commit=self.incumbent,

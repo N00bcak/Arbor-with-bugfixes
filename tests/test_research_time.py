@@ -25,6 +25,30 @@ class ClockTests(IsolatedAsyncioTestCase):
         self.assertEqual(rt.excluded(root, [a, b], 0, 15), 9)
         self.assertEqual(rt.excluded(root, [a, b], 4, 10), 3)
 
+    def test_remaining_snapshot(self):
+        self.assertIsNone(rt.remaining_seconds())
+        with patch.object(rt, "now", return_value=0):
+            clock = rt.Clock(self.event, 100)
+        a = rt.Lane("a", 2, waits=[(3, 9)])
+        b = rt.Lane("b", 2, waits=[(6, 10)])
+        clock.lanes.extend([a, b])
+        clock.timers.update(root=(clock.root, 0, 20), a=(a, 2, 16), b=(b, 2, 9))
+        token, lane = rt._current.set(clock), rt._lane.set(a)
+        try:
+            with patch.object(rt, "now", return_value=12):
+                # Shared 20-12+3=11, worker A 16-10+6=12. Ignore B's deadline.
+                self.assertEqual(rt.remaining_seconds(), 11)
+                rt._lane.set(b)
+                self.assertEqual(rt.remaining_seconds(), 3)
+                clock.hard_end = 14
+                self.assertEqual(rt.remaining_seconds(), 2)
+                clock.hard_end = 11
+                self.assertEqual(rt.remaining_seconds(), 0)
+            self.assertEqual(self.events, [])
+        finally:
+            rt._lane.reset(lane)
+            rt._current.reset(token)
+
     async def test_failed_then_success(self):
         async def agent(_):
             with self.assertRaises(ConnectionError), rt.provider_wait():

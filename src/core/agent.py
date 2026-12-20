@@ -323,6 +323,14 @@ class Agent:
                 self.messages, self.system_prompt
             )
 
+            if self.config.turn_notice is not None:
+                notice = self.config.turn_notice(turn, self.config.max_turns)
+                self.messages.append({"role": "user", "_internal": "turn_notice", "content": notice})
+                self._emit_event("agent.notice", {
+                    "agent": self.config.agent_label, "node_id": self.config.node_id,
+                    "turn": turn, "notice": notice,
+                })
+
             # 1b. Persist a resume checkpoint at this clean turn boundary —
             # self.messages ends on a user/tool_result message here (#1).
             if self.config.checkpoint_hook is not None:
