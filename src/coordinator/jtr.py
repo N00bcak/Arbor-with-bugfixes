@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.tools.base import ToolRejection
+
 POLICY = "2phase_nsa/binary_plan/rewrite_policy.py"
 TRUNK = "trunk"
 
@@ -86,6 +88,11 @@ class Campaign:
     def event(self, name: str, **data: Any) -> None:
         """Persist the authority decision separately from model-supplied text."""
         self.tree.bus.emit("guard." + name, data)
+
+    def reject(self, tool: str, reason: str) -> ToolRejection:
+        """Keep the model-facing result and the audit event in agreement."""
+        self.event("denied", tool=tool, reason=reason)
+        return ToolRejection("Error: " + reason)
 
     async def request(
         self,
@@ -351,25 +358,25 @@ class Campaign:
             or "test_score" in kwargs
             or git(self.root, "rev-parse", "refs/heads/" + a.branch) != a.tip
         ):
-            return (
-                "Error: merge requires a verified completed executor and exact branch"
+            return self.reject(
+                "GitMergeBranch", "merge requires a verified completed executor and exact branch"
             )
         if (
             a.last.score <= self.dev.score
             or a.last.score - self.dev.score
             < abs(self.dev.score) * self.threshold / 100
         ):
-            return "Error: insufficient development improvement"
+            return self.reject("GitMergeBranch", "insufficient development improvement")
         if node_id not in self.batch or any(
             other.last and other.last.score > a.last.score
             for key, other in self.finished.items()
             if key in self.batch
         ):
-            return "Error: only a top dev score in the current batch qualifies"
+            return self.reject("GitMergeBranch", "only a top dev score in the current batch qualifies")
         if a.last.sha in self.tested or a.last.sha == self.dev.sha:
-            return "Error: policy already tested"
+            return self.reject("GitMergeBranch", "policy already tested")
         if git(self.root, "diff", "--name-only", self.incumbent, a.tip) != POLICY:
-            return "Error: candidate must change only the policy"
+            return self.reject("GitMergeBranch", "candidate must change only the policy")
         if not self.clean():
             raise RuntimeError("Unexpected trunk change")
         with tempfile.TemporaryDirectory(prefix="merge-eval-") as tmp:
@@ -384,7 +391,7 @@ class Campaign:
             finally:
                 git(self.root, "worktree", "remove", "--force", str(checkout))
         if test.sha != a.last.sha or test.score <= self.test.score:
-            return "Error: verification score did not improve"
+            return self.reject("GitMergeBranch", "verification score did not improve")
         if not self.clean():
             raise RuntimeError("Trunk changed during evaluation")
         # Require the proposed merge tree to equal the evaluated commit, even on stale forks.

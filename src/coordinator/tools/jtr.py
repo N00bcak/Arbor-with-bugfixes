@@ -92,8 +92,7 @@ class Restricted(Tool):
 
     def deny(self, reason: str) -> str:
         """Record denied operations without executing them."""
-        self.run.event("denied", tool=self.name, reason=reason)
-        return ToolRejection("Error: " + reason)
+        return self.run.reject(self.name, reason)
 
     def relative(self, path: str) -> str:
         """Reject absolute escapes and all symlinks before handing paths to tools."""
@@ -299,8 +298,7 @@ class Evaluate(Tool):
         """Never accept user-selected identity, worktree, command, or split."""
         a = self.attempt
         if args or self.run.live.get(a.node) is not a:
-            self.run.event("denied", tool=self.name, reason="invalid or expired attempt")
-            return ToolRejection("Error: invalid or expired attempt")
+            return self.run.reject(self.name, "invalid or expired attempt")
         if git(a.path, "status", "--porcelain", "--", POLICY):
             git(a.path, "add", "--", POLICY)
             git(a.path, "commit", "-q", "-m", f"Measure {a.node}", "--", POLICY)
@@ -335,7 +333,7 @@ class Inspect(Tool):
         if "node_id" in args:
             a = self.run.finished.get(args["node_id"])
             if not a or not a.tip:
-                return "Error: no verified attempt"
+                return self.run.reject(self.name, "no verified attempt")
             return git(
                 self.run.root, "diff", "--no-ext-diff", a.base, a.tip, "--", POLICY
             )

@@ -288,6 +288,14 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         assert "999" not in a.result and "Dev judge call" in a.result
         assert tree.get_node("ROOT").insight and tree.get_node("1").insight
         merge = tools["GitMergeBranch"].execute
+        wrong, = await agent._execute_tools([
+            ToolCall("wrong-tip", "GitMergeBranch", {"node_id": "1.1", "source_branch": "invalid"})
+        ])
+        assert wrong.is_error and "exact branch" in wrong.content
+        unverified, = await agent._execute_tools([
+            ToolCall("not-measured", "Inspect", {"node_id": "invalid"})
+        ])
+        assert unverified.is_error and "no verified attempt" in unverified.content
         for branch in (
             "coord/calib-bf12-bw15",
             "coordinator/n9-probe-sweep",
@@ -346,6 +354,8 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
     budgets = [e["data"] for e in events if e["type"] == "guard.budget"]
     assert [e["data"]["ok"] for e in events if e["type"] == "tool.end"
             and e["data"]["name"] == "RunExecutorParallel"] == [False, False]
+    assert [e["data"]["ok"] for e in events if e["type"] == "tool.end"
+            and e["data"]["name"] in ("GitMergeBranch", "Inspect")] == [False, False]
     assert budgets[-1]["scope"] == "coordinator"
     assert [e["data"]["role_prompts"] for e in events if e["type"] == "guard.baseline"] == [
         role_prompts
