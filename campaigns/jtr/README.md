@@ -16,6 +16,26 @@ the proxy and the Arbor CLI. The proxy rejects other pairs. Guarded
 Responses calls require the configured response model ID and a completed
 response or a token-limit interruption eligible for recovery.
 
+## Explicit completion
+
+Guarded coordinators end a normal run by calling `FinishResearch` alone.
+The host requires an experiment tip, no live or running attempts, a
+nonempty summary and a reason. Before the cycle cap, the coordinator
+must dispatch or explicitly prune pending leaves. It retains the decision
+to stop for diminishing returns or exhausted directions. At the cap it
+can leave pending proposals. The existing cycle count includes pruned
+nodes and counts retries of one node once. A completed but unscored
+attempt can still be left as `needs_retry`.
+
+A text-only response gets up to three reminders within the turn budget.
+An unresolved stall, exhausted provider recovery or exhausted coordinator
+turns records an unsuccessful exit and skips final evaluation. A time
+cutoff still attempts final evaluation and records `timeout`, which fails
+the normal-completion audit. The audit matches new `guard.finish` and
+`guard.stop` events to the tree. Older sessions lack this proof and retain
+their original integrity checks. A valid stop proves protocol compliance,
+not the quality of the coordinator's scientific judgement.
+
 ## Evaluation protocol
 
 By default the comparison uses a separate held-out judge. Set

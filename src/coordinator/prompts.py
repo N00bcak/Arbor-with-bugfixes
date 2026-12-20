@@ -359,8 +359,15 @@ node_id) for the highest dev score if the relative gain reaches
 {config.merge_threshold}%. Promotion requires strict improvement on a {check}.
 Arbor updates trunk and metadata. Combine complementary ideas by
 proposing a new leaf on the updated trunk. Prune falsified directions
-with a reason, then return to OBSERVE. Stop for diminishing returns or
-when no promising directions remain. Arbor runs the final test automatically."""
+with a reason, then return to OBSERVE.
+
+### Finish
+Every response must call a tool. Text alone never ends the search.
+After at least one experiment, call FinishResearch alone with a brief
+summary and reason: cycle_limit at the cap, or diminishing_returns or
+directions_exhausted for an earlier decision. Before an early finish,
+dispatch pending leaves or explicitly TreePrune them with a reason.
+Arbor runs the final test automatically."""
 
     return f"""\
 # Arbor Cycle Research Protocol

@@ -187,6 +187,10 @@ class Restricted(Tool):
                 return self.deny(
                     "Provide four nonempty fields in order: Mechanism, Hypothesis, Observable, Conflicts"
                 )
+        if name == "TreePrune" and (
+            not isinstance(args.get("reason"), str) or not args["reason"].strip()
+        ):
+            return self.deny("TreePrune requires a nonempty reason")
         if name in (
             "RunExecutor",
             "RunExecutorParallel",
@@ -219,6 +223,55 @@ class Restricted(Tool):
         ):
             run.phase = "draft"
         return result
+
+
+class FinishResearch(Tool):
+    """A coordinator may end the search explicitly after resolving its proposals."""
+
+    name = "FinishResearch"
+    description = (
+        "Call alone to finish after resolving pending leaves or reaching the cycle cap. "
+        "Give a reason and a brief evidence summary. Arbor computes all scores."
+    )
+    reasons = ("cycle_limit", "directions_exhausted", "diminishing_returns")
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "reason": {"type": "string", "enum": list(reasons)},
+            "summary": {"type": "string", "minLength": 1},
+        },
+        "required": ["reason", "summary"],
+        "additionalProperties": False,
+    }
+
+    def __init__(self, run: Campaign):
+        super().__init__(cwd=str(run.root), persist_results=False)
+        self.run = run
+
+    async def execute(self, **args: Any) -> str:
+        from .executor_run import _completed_cycles
+
+        run = self.run
+        reason, summary = args.get("reason"), args.get("summary")
+        cycles = _completed_cycles(run.tree)
+        pending = [n.id for n in run.tree.get_pending_leaves()]
+        if (args.keys() != {"reason", "summary"} or reason not in self.reasons
+                or not isinstance(summary, str) or not summary.strip()):
+            error = "Provide only a valid reason and a nonempty summary"
+        elif run.broken or run.live or run.stop_reason or run.tree.get_nodes_by_status("running"):
+            error = "Run is inconsistent, still active or already closed"
+        elif not run.tips:
+            error = "No experiment has completed. Dispatch a leaf first"
+        elif cycles < run.cycle_limit and pending:
+            error = f"Dispatch or explicitly prune pending leaves with a reason: {pending}"
+        elif (reason == "cycle_limit") != (cycles >= run.cycle_limit):
+            error = f"Use cycle_limit only at the cap. Consumed {cycles}/{run.cycle_limit}"
+        else:
+            run.event("finish", reason=reason, cycles=cycles, pending=pending)
+            run.stop_reason = reason
+            return summary.strip()
+        run.event("denied", tool=self.name, reason=error)
+        raise ValueError(error)
 
 
 class Evaluate(Tool):
@@ -306,4 +359,6 @@ def restrict(
         Restricted(t, run, attempt) for t in tools if t.name in allowed
     ]
     result.append(Evaluate(run, attempt) if attempt else Inspect(run))
+    if not attempt:
+        result.append(FinishResearch(run))
     return result

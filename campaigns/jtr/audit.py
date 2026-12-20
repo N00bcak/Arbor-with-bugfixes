@@ -17,6 +17,41 @@ def require(ok: bool, reason: str) -> None:
         raise ValueError(reason)
 
 
+def check_stop(events: list[dict], baseline: dict, tree: dict) -> None:
+    """Reconcile the host's stop decision with the persisted frontier."""
+    protocol = baseline.get("stop_protocol")
+    require(protocol == tree["meta"].get("stop_protocol"), "Stop protocol mismatch")
+    finish = [i for i, event in enumerate(events) if event["type"] == "guard.finish"]
+    stop = [i for i, event in enumerate(events) if event["type"] == "guard.stop"]
+    if protocol is None:
+        require(not finish and not stop, "Unversioned stop")
+        return  # Pre-protocol sessions have no evidence of explicit completion.
+    require(protocol == "explicit-v1" and len(finish) == len(stop) == 1,
+            "Missing or duplicate stop decision")
+    f, s = finish[0], stop[0]
+    decision, outcome = events[f]["data"], events[s]["data"]
+    reason = decision["reason"]
+    require(
+        f < s < next(i for i, event in enumerate(events) if event["type"] == "guard.final")
+        and any(e["type"] == "guard.tip" for e in events[:f])
+        and not any(e["type"] in ("executor.start", "guard.start", "guard.promotion")
+                    for e in events[f:])
+        and outcome["exit_reason"] == "ok" and outcome["reason"] == reason
+        and outcome["turns"] == events[-1]["data"]["turns"],
+        "Inconsistent stop decision",
+    )
+    nodes = [v for k, v in tree["nodes"].items() if k != tree["root_id"]]
+    pending = [n["id"] for n in nodes if n["status"] == "pending" and not n["children_ids"]]
+    cycles = sum(n["status"] in ("done", "merged", "pruned", "failed", "needs_retry") for n in nodes)
+    require(
+        not any(n["status"] == "running" for n in nodes)
+        and sorted(pending) == sorted(decision["pending"]) and decision["cycles"] == cycles
+        and (reason == "cycle_limit" if cycles >= baseline["cycle_limit"] else
+             not pending and reason in ("directions_exhausted", "diminishing_returns")),
+        "Stop disagrees with final frontier",
+    )
+
+
 def audit(root: Path, job: str, graph: Path | None = None) -> int:
     """Check one fresh session. Any unexplained or partial record blocks acceptance."""
     repo = root / "task_repo"
@@ -142,6 +177,7 @@ def audit(root: Path, job: str, graph: Path | None = None) -> int:
         and requests.keys() == receipts.keys(),
         "Missing lifecycle evidence",
     )
+    check_stop(events, baseline, tree)
     require(
         len(rows) == 3 * final["calls"] and 3 <= final["calls"] <= 250,
         "Call count mismatch",

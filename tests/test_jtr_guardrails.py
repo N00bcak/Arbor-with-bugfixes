@@ -100,6 +100,8 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
     async def scripted(agent, prompt):
         tools = agent.tools
         if "Evaluate" in tools:
+            assert "FinishResearch" not in tools
+            agent.stop_reason = "finished"
             a = tools["Evaluate"].attempt
             if prompt == "nested check":
                 assert agent.config.node_id == a.node and agent.config.event_bus is bus
@@ -260,7 +262,13 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
         assert tree.get_node("1").insight
         await tools["TreePrune"].execute(node_id="1.2", reason="Below threshold")
         assert tree.get_node("1.2").status == "pruned"
-        return "Finished"
+        response, = await agent._execute_tools([
+            ToolCall("finish", "FinishResearch",
+                     {"reason": "directions_exhausted", "summary": "Finished"})
+        ])
+        assert not response.is_error
+        agent.stop_reason = "finalized"
+        return response.content
 
     monkeypatch.setattr(Agent, "run", scripted)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -309,6 +317,9 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
             e["type"] == "guard.verified" and e["data"]["attempt"] == 1 for e in attempt
         )
     assert audit(tmp_path, "101") == expected_calls
+    assert [e["data"]["reason"] for e in events if e["type"] == "guard.stop"] == [
+        "directions_exhausted"
+    ]
     assert git(repo, "show", f"trunk:{POLICY}") == "2"
     graph = tmp_path / "graph.json"
     export = {
@@ -374,6 +385,16 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late):
     patch.write_bytes(saved)
     journal = session / "events.jsonl"
     clean = journal.read_bytes()
+    for missing in ("guard.stop", "guard.finish"):
+        journal.write_text("".join(json.dumps(e) + "\n" for e in events if e["type"] != missing))
+        with pytest.raises(ValueError, match="Missing or duplicate stop"):
+            audit(tmp_path, "101")
+    journal.write_text("".join(
+        json.dumps(e if e["type"] != "guard.finish" else
+                   dict(e, data=dict(e["data"], cycles=999))) + "\n" for e in events
+    ))
+    with pytest.raises(ValueError, match="frontier"):
+        audit(tmp_path, "101")
     journal.write_text(
         "".join(
             json.dumps(e) + "\n"
@@ -437,6 +458,7 @@ def test_ordinary_arbor_keeps_native_tools(setup):
     tools = {t.name: t for t in get_coordinator_tools(tree, conf, Provider())}
     assert isinstance(tools["Bash"], BashTool)
     assert "Inspect" not in tools
+    assert "FinishResearch" not in tools
     assert "trunk_score" in tools["TreeSetMeta"].input_schema["properties"]
     assert "score" in tools["TreeUpdateNode"].input_schema["properties"]
 
@@ -620,3 +642,54 @@ def test_judge_disconnect_before_send(data):
         else:
             judge.handle.assert_not_called()
             judge.record.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["stalled", "provider_error", "missing_stop", "max_turns"])
+def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, failure):
+    """Drive the real guarded orchestrator without a paid model or judge calls."""
+    from arbor.coordinator.jtr import Campaign
+
+    class NoProgress(Provider):
+        model = "synthetic"
+
+        async def create(self, **kwargs):
+            if failure == "provider_error":
+                raise RuntimeError("Synthetic provider failure")
+            return LLMResponse([TextBlock("Now dispatching 2.6")], "end_turn")
+
+    async def no_judge(self):
+        self.tree.meta.update(baseline_score=1, trunk_score=1)
+
+    async def unexpected_final(self):
+        pytest.fail("Failed run requested a final judgement")
+
+    async def premature(agent, prompt):
+        agent.stop_reason = "finished" if failure == "missing_stop" else failure
+        return "Finished"
+
+    monkeypatch.setenv("ARBOR_JTR_SOCKET", "unused")
+    monkeypatch.setenv("JTR_JOB_END", str(int(time.time()) + 57600))
+    monkeypatch.setattr(Campaign, "initialize", no_judge)
+    monkeypatch.setattr(Campaign, "finalize", unexpected_final)
+    if failure in ("missing_stop", "max_turns"):
+        monkeypatch.setattr(Agent, "run", premature)
+    conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
+    conf.cwd, conf.task = str(setup), "Optimize"
+    session = setup / ".arbor/sessions/run_01"
+    conf.workspace_dir = str(session)
+    bus = EventBus()
+    log = JsonlFileLogger(session / "events.jsonl")
+    log.attach(bus)
+    coordinator = CoordinatorOrchestrator(conf, NoProgress(), bus)
+    try:
+        with pytest.raises(RuntimeError, match=f"without completion: {failure}"):
+            asyncio.run(coordinator.run())
+    finally:
+        log.close()
+    events = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
+    assert events[-1]["type"] == "session.end"
+    assert events[-1]["data"]["exit_reason"] == failure
+    assert [e["data"]["exit_reason"] for e in events if e["type"] == "guard.stop"] == [failure]
+    assert not any(e["type"] == "guard.final" for e in events)
+    if failure == "stalled":
+        assert [e["data"]["nudge"] for e in events if e["type"] == "agent.continue"] == [1, 2, 3]

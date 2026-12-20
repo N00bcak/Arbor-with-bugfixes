@@ -616,7 +616,7 @@ async def _run_single_executor(
 
     if guard:
         complete = not tamper_changes and not raw_report.startswith(("[Timed out", "[Error:"))
-        score = guard.finish(authority, complete and stop_reason != "max_turns")
+        score = guard.finish(authority, complete and stop_reason == "finished")
         code_ref = actual_branch
         eval_status = "scored" if score is not None else "failed_to_run"
         result_text = (

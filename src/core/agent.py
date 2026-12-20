@@ -286,6 +286,9 @@ class Agent:
             self.messages.append({"role": "user", "content": user_message})
             _print_user(user_message)
         no_tool_nudges = 0
+        completion = self.config.completion_tool
+        if completion and (completion not in self.tools or self.config.yield_on_text):
+            raise ValueError("An autonomous completion tool must be registered")
 
         for turn in range(1, self.config.max_turns + 1):
             self.total_turns = turn
@@ -334,6 +337,7 @@ class Agent:
             async with self._heartbeat("llm"):
                 response = await self._call_llm_with_recovery(turn)
             if response is None:
+                self.stop_reason = "provider_error"
                 return "Error: LLM call failed after all recovery attempts."
 
             elapsed = time.monotonic() - t0
@@ -397,6 +401,9 @@ class Agent:
                     continue  # Loop back to call LLM again
                 else:
                     _print_status("Max tokens recovery limit reached (3 attempts).")
+                    if completion:
+                        self.stop_reason = "truncated"
+                        return "Coordinator output repeatedly truncated."
 
             # Reset recovery counter on successful non-truncated response
             if response.stop_reason != "max_tokens":
@@ -439,6 +446,23 @@ class Agent:
 
             # 6. Check tool calls
             if not tool_calls:
+                if completion:
+                    if no_tool_nudges >= 3 or turn == self.config.max_turns:
+                        self.stop_reason = "stalled"
+                        return "Coordinator did not issue a tool call after recovery."
+                    no_tool_nudges += 1
+                    self._emit_event("agent.continue", {
+                        "agent": self.config.agent_label, "turn": turn,
+                        "reason": "missing_tool", "nudge": no_tool_nudges,
+                    })
+                    self.messages.append({
+                        "role": "user", "_internal": "completion_nudge",
+                        "content": (
+                            "No tool ran. Call the next research tool now. "
+                            f"If work is complete, call {completion} alone."
+                        ),
+                    })
+                    continue
                 if (
                     self.config.premature_stop_nudges
                     and
@@ -480,11 +504,14 @@ class Agent:
             # A frontend control tool changes interaction state and must be the
             # only action in its response. Reject the entire batch rather than
             # executing ordinary tools before/alongside a staged launch.
-            if self.config.yield_on_text:
+            if self.config.yield_on_text or completion:
                 control_calls = [
                     call
                     for call in tool_calls
-                    if getattr(self.tools.get(call.name), "yield_after_execute", False)
+                    if call.name == completion or (
+                        self.config.yield_on_text
+                        and getattr(self.tools.get(call.name), "yield_after_execute", False)
+                    )
                 ]
                 if control_calls and len(tool_calls) != 1:
                     self.suppressed_tool_uses.extend(
@@ -497,6 +524,8 @@ class Agent:
                             ToolResultBlock(
                                 tool_use_id=call.id,
                                 content=(
+                                    f"Error: {completion} must be called alone. No tools ran."
+                                    if completion else
                                     "Error: interactive control tools must be "
                                     "called alone; no tools in this batch were executed."
                                 ),
@@ -525,6 +554,11 @@ class Agent:
                 "content": [r.to_content_block() for r in results],
             })
             result_by_id = {result.tool_use_id: result for result in results}
+            if completion and tool_calls[0].name == completion:
+                result = result_by_id[tool_calls[0].id]
+                if not result.is_error:
+                    self.stop_reason = "finalized"
+                    return result.content
             if self.config.yield_on_text and any(
                 tool is not None
                 and (result := result_by_id.get(call.id)) is not None

@@ -1,0 +1,158 @@
+"""Guarded coordinator completion, with both native Responses and Claude tool calls."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from arbor.coordinator.config import CoordinatorConfig
+from arbor.coordinator.idea_tree import IdeaTree, Node
+from arbor.coordinator.jtr import Campaign
+from arbor.coordinator.tools.jtr import FinishResearch
+from arbor.core.agent import Agent
+from arbor.core.config import AgentConfig
+from arbor.core.llm.base import LLMResponse, TextBlock, ToolUseBlock
+from arbor.core.llm.openai_responses import OpenAIResponsesProvider
+from arbor.core.tools.base import Tool
+
+DONE = {"reason": "directions_exhausted", "summary": "No further directions."}
+
+
+class Script:
+    model = "scripted"
+
+    def __init__(self, *replies):
+        self.replies = iter(replies)
+
+    def count_tokens(self, text):
+        return len(text)
+
+    async def create(self, **kwargs):
+        reply = next(self.replies)
+        if isinstance(reply, BaseException):
+            raise reply
+        if isinstance(reply, str):
+            return LLMResponse([TextBlock(reply)], "end_turn",
+                               raw_content=[{"type": "text", "text": reply}])
+        return reply
+
+
+def calls(*items, native=True):
+    blocks = [ToolUseBlock(key, name, args) for key, name, args in items]
+    if not native:
+        return LLMResponse(blocks, "tool_use", raw_content=[vars(b) for b in blocks])
+    raw = SimpleNamespace(status="completed", model="scripted", output=[
+        dict(type="function_call", call_id=b.id, name=b.name, arguments=json.dumps(b.input))
+        for b in blocks
+    ])
+    parser = object.__new__(OpenAIResponsesProvider)
+    return parser._parse_response(raw)
+
+
+@pytest.fixture
+def run(tmp_path):
+    tree = IdeaTree(Node("ROOT", None, status="done"), max_depth=2)
+    tree.add_node(Node("2", "ROOT", depth=1))
+    tree.add_node(Node("2.5", "2", depth=2, status="done"))
+    campaign = Campaign(tree, CoordinatorConfig(cwd=str(tmp_path), max_cycles=20), "unused")
+    campaign.tips["2.5"] = "existing"
+    return campaign
+
+
+class Dispatch(Tool):
+    name = "RunExecutor"
+    input_schema = {"type": "object"}
+    description = "Synthetic dispatch"
+
+    def __init__(self, run):
+        super().__init__(cwd=str(run.root))
+        self.run = run
+
+    async def execute(self, **args):
+        self.run.tree.update_node(args["node_id"], status="done")
+        return "Dispatched"
+
+
+def play(run, *replies, limit=12):
+    config = AgentConfig(cwd=str(run.root), auto_git=False, max_turns=limit,
+                         agent_label="coordinator", completion_tool="FinishResearch",
+                         llm_retry_attempts=1)
+    agent = Agent(provider=Script(*replies), tools=[Dispatch(run), FinishResearch(run)],
+                  system_prompt="Test", config=config)
+    result = asyncio.run(agent.run("Continue"))
+    return agent, result
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("text", [
+    "Now dispatching 2.6 with tight turn/time caps and a hard instruction to wrap every command in `timeout`.",
+    "Finished", "FinishResearch(reason='cycle_limit')", "结束", "",
+])
+def test_text_cannot_end_research(run, native, text):
+    run.tree.add_node(Node("2.6", "2", depth=2))
+    agent, result = play(
+        run, text,
+        calls(("denied", "FinishResearch", DONE), native=native),
+        calls(("run", "RunExecutor", {"node_id": "2.6"}), native=native),
+        calls(("end", "FinishResearch", DONE), native=native),
+    )
+    assert agent.stop_reason == "finalized" and agent.total_turns == 4
+    assert result == DONE["summary"] and run.stop_reason == DONE["reason"]
+    assert run.tree.get_node("2.6").status == "done"
+    assert sum(m.get("_internal") == "completion_nudge" for m in agent.messages) == 1
+    results = [item for m in agent.messages if m["role"] == "user" and isinstance(m["content"], list)
+               for item in m["content"]]
+    assert [item["tool_use_id"] for item in results] == ["denied", "run", "end"]
+    assert [item.get("is_error", False) for item in results] == [True, False, False]
+
+
+def test_atomic_batch(run):
+    run.tree.add_node(Node("2.6", "2", depth=2))
+    mixed = calls(("run", "RunExecutor", {"node_id": "2.6"}), ("end", "FinishResearch", DONE))
+    agent, _ = play(run, mixed, limit=1)
+    assert agent.stop_reason == "max_turns" and run.stop_reason is None
+    assert run.tree.get_node("2.6").status == "pending"
+    results = agent.messages[-1]["content"]
+    assert [r["tool_use_id"] for r in results] == ["run", "end"]
+    assert all(r["is_error"] for r in results)
+
+
+@pytest.mark.parametrize("bad", [{}, dict(DONE, score=1), dict(DONE, reason="cycle_limit"),
+                                 dict(DONE, summary="   "), dict(DONE, reason="ok")])
+def test_bad_finish_cannot_close(run, bad):
+    agent, _ = play(run, calls(("end", "FinishResearch", bad)), limit=1)
+    assert agent.stop_reason == "max_turns"
+    assert run.stop_reason is None and agent.messages[-1]["content"][0]["is_error"]
+
+
+@pytest.mark.parametrize("state", ["never_dispatched", "running", "broken", "live"])
+def test_open_or_broken_campaign(run, state):
+    if state == "never_dispatched":
+        run.tips.clear()
+    if state == "running":
+        run.tree.update_node("2.5", status="running")
+    if state == "broken":
+        run.broken = True
+    if state == "live":
+        run.live["2.5"] = object()
+    with pytest.raises(ValueError):
+        asyncio.run(FinishResearch(run).execute(**DONE))
+    assert run.stop_reason is None
+
+
+def test_cap_allows_pending_leaf(run):
+    run.cycle_limit = 1
+    run.tree.add_node(Node("2.6", "2", depth=2))
+    agent, _ = play(run, calls(("end", "FinishResearch", dict(DONE, reason="cycle_limit"))))
+    assert agent.stop_reason == "finalized"
+    assert run.stop_reason == "cycle_limit"
+
+
+def test_error_and_stall(run):
+    agent, _ = play(run, RuntimeError("provider failure"))
+    assert agent.stop_reason == "provider_error"
+    agent, _ = play(run, *(["Finished"] * 4))
+    assert agent.stop_reason == "stalled" and agent.total_turns == 4
+    agent, _ = play(run, *([LLMResponse([], "max_tokens")] * 4))
+    assert agent.stop_reason == "truncated"
+    assert run.stop_reason is None

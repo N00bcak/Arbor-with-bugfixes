@@ -49,6 +49,8 @@ class AgentConfig(ProxyModel):
     # calling a tool. Interactive chat agents must disable this: ordinary
     # phrases such as "接下来" or "I will" often introduce a question.
     premature_stop_nudges: bool = True
+    # A trusted tool can own autonomous completion. Set by the orchestrator only.
+    completion_tool: str | None = Field(default=None, exclude=True, repr=False)
 
     # ── Experiment settings ──────────────────────────────────────────
     experiment_cmd: str | None = None

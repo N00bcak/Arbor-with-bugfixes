@@ -78,6 +78,8 @@ class Campaign:
         self.incumbent = ""
         self.calls: list[int] = []
         self.broken = False
+        self.stop_reason: str | None = None
+        self.cycle_limit = config.max_cycles
 
     def event(self, name: str, **data: Any) -> None:
         """Persist the authority decision separately from model-supplied text."""
@@ -244,6 +246,7 @@ class Campaign:
         if self.dev.sha != self.test.sha:
             raise RuntimeError("Baseline changed between splits")
         self.tree.meta.update(
+            stop_protocol="explicit-v1",
             comparison_split=self.comparison,
             baseline_score=self.dev.score,
             trunk_score=self.dev.score,
@@ -256,6 +259,8 @@ class Campaign:
         self.tree.save()
         self.event(
             "baseline",
+            stop_protocol="explicit-v1",
+            cycle_limit=self.cycle_limit,
             commit=self.incumbent,
             dev=self.dev.call,
             test=self.test.call,

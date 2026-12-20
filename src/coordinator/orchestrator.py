@@ -402,8 +402,19 @@ class CoordinatorOrchestrator:
         else:
             result = await agent.run(prompt)
 
+        exit_reason = "timeout" if emergency_timeout else "ok"
         if socket:
-            await self.tree.guard.finalize()
+            guard = self.tree.guard
+            if not emergency_timeout and not (
+                agent.stop_reason == "finalized" and guard.stop_reason
+            ):
+                exit_reason = agent.stop_reason or "missing_stop"
+                if exit_reason in ("ok", "finalized", "finished"):
+                    exit_reason = "missing_stop"
+            guard.event("stop", exit_reason=exit_reason, reason=guard.stop_reason,
+                        turns=agent.total_turns)
+            if emergency_timeout or exit_reason == "ok":
+                await guard.finalize()
 
         # Wait for any background SearchAgents to flush their results onto
         # the tree before we exit. They run concurrently with the coordinator
@@ -463,7 +474,7 @@ class CoordinatorOrchestrator:
 
         self.bus.emit(SESSION_END, {
             "duration": time.monotonic() - _session_t0,
-            "exit_reason": "timeout" if emergency_timeout else "ok",
+            "exit_reason": exit_reason,
             "turns": agent.total_turns,
             "input_tokens": stats_global.get("total_input_tokens", agent.total_input_tokens),
             "output_tokens": stats_global.get("total_output_tokens", agent.total_output_tokens),
@@ -471,6 +482,8 @@ class CoordinatorOrchestrator:
             "meta_output_tokens": agent.total_output_tokens,
         })
 
+        if socket and exit_reason not in ("ok", "timeout"):
+            raise RuntimeError(f"Guarded coordinator stopped without completion: {exit_reason}")
         return self._build_final_report(result)
 
     # ------------------------------------------------------------------
@@ -652,6 +665,7 @@ class CoordinatorOrchestrator:
             cwd=self.config.cwd,
             max_turns=self.config.max_turns,
             max_tool_concurrency=5,
+            completion_tool="FinishResearch" if self.config.jtr_guardrails else None,
             auto_git=False,
             verbose=self.config.verbose,
             workspace_dir=self.config.workspace_dir,
