@@ -86,12 +86,13 @@ def sandbox() -> list[str]:
 
 def smoke(snapshot: Path, command: str, scratch: Path, timeout: int) -> tuple[int, str]:
     """Keep only the assigned policy and private scratch writable during executor commands."""
+    shell = ["/bin/bash", "--noprofile", "--norc", "-c", command]
     if os.getenv("JTR_ISOLATION") == "landlock":
         link = snapshot / "results"
         link.symlink_to(scratch.resolve(), target_is_directory=True)
         try:
             return confined(
-                "shell", snapshot, scratch, ["/bin/bash", "-c", command], timeout
+                "shell", snapshot, scratch, shell, timeout
             )
         finally:
             link.unlink()
@@ -106,9 +107,7 @@ def smoke(snapshot: Path, command: str, scratch: Path, timeout: int) -> tuple[in
         "--chdir",
         "/work",
         "--",
-        "/bin/bash",
-        "-c",
-        command,
+        *shell,
     ]
     return run(argv, timeout, snapshot)
 

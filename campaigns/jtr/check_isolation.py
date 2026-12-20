@@ -64,6 +64,8 @@ echo sentinel >results/test
         status, out = smoke(work, "test -f results/test", scratch, 15)
         if status != 200:
             raise RuntimeError(f"Attempt scratch did not persist: {out}")
+        if "/etc/bash.bashrc: Permission denied" in out:
+            raise RuntimeError("Sandbox shell attempted to load the host Bash startup file")
         other = root / "other"
         other.mkdir()
         status, out = smoke(work, "test ! -e results/test", other, 15)

@@ -49,7 +49,8 @@ def setup(tmp_path, monkeypatch):
             )
 
         def local_smoke(snapshot, command, scratch, timeout):
-            assert command in (f"echo 2 > {POLICY}", f"test $(cat {POLICY}) = 2")
+            assert command in (f"echo 2 > {POLICY}", f"test $(cat {POLICY}) = 2",
+                               f"echo 999 > {POLICY} && exit 1")
             return eval_server.run(["/bin/bash", "-c", command], timeout, snapshot)
 
         monkeypatch.setattr(eval_server, "evaluate", local_fixture)
@@ -181,6 +182,11 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
             if v == "2":
                 result = await tools["Bash"].execute(command=f"echo 2 > {POLICY}")
                 assert result.startswith("Status 200"), result
+                assert git(a.path, "show", f"HEAD:{POLICY}") == "2"
+                failed, = await agent._execute_tools([
+                    ToolCall("failed-shell", "Bash", {"command": f"echo 999 > {POLICY} && exit 1"})
+                ])
+                assert failed.is_error and failed.content.startswith("Status 422")
                 assert git(a.path, "show", f"HEAD:{POLICY}") == "2"
                 result = await tools["RunTraining"].execute(
                     command=f"test $(cat {POLICY}) = 2"
@@ -356,6 +362,8 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
             and e["data"]["name"] == "RunExecutorParallel"] == [False, False]
     assert [e["data"]["ok"] for e in events if e["type"] == "tool.end"
             and e["data"]["name"] in ("GitMergeBranch", "Inspect")] == [False, False]
+    assert [e["data"]["ok"] for e in events if e["type"] == "tool.end"
+            and e["data"]["name"] == "Bash"] == [False]
     assert budgets[-1]["scope"] == "coordinator"
     assert [e["data"]["role_prompts"] for e in events if e["type"] == "guard.baseline"] == [
         role_prompts

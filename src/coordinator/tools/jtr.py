@@ -162,7 +162,8 @@ class Restricted(Tool):
                         "--",
                         POLICY,
                     )
-            return f"Status {result['status']}\n{result['output']}"
+            output = f"Status {result['status']}\n{result['output']}"
+            return output if result["status"] == 200 else ToolRejection(output)
         if name in ("TreeSetMeta", "TreeUpdateNode", "GitMergeBranch"):
             if args.keys() - self.input_schema["properties"].keys():
                 return self.deny(
