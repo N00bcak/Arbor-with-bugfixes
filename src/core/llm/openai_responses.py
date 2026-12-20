@@ -90,6 +90,15 @@ class OpenAIResponsesProvider(LLMProvider):
         if self._jtr:
             # Apply any expired deadline before acting on a late success.
             await asyncio.sleep(0)
+            if os.getenv("JTR_MODEL"):
+                if getattr(raw, "model", None) != self.model or self.model != os.environ["JTR_MODEL"]:
+                    raise ValueError("Unexpected model on guarded Responses route")
+                status = getattr(raw, "status", None)
+                truncated = (status == "incomplete" and
+                             getattr(getattr(raw, "incomplete_details", None), "reason", None)
+                             == "max_output_tokens")
+                if status != "completed" and not truncated:
+                    raise ValueError(f"Unusable guarded response status: {status!r}")
         return self._parse_response(raw)
 
     def _build_request_params(

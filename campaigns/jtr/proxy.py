@@ -435,6 +435,8 @@ class EndpointProxy:
         self,
         *,
         upstream: str,
+        model: str = "x-test-2",
+        effort: str | None = None,
         max_concurrent: int = 8,
         log_path: str | None = None,
         gate: GlobalBackoffGate | None = None,
@@ -443,6 +445,9 @@ class EndpointProxy:
     ) -> None:
         if max_concurrent < 1:
             raise ValueError("DMT_PROXY_MAX_CONCURRENT must be at least 1")
+        if model not in ("x-test-2", "deepseek-v4.1-flash"):
+            raise ValueError("Unsupported JTR model")
+        self.model, self.effort = model, effort
         self.upstream = UpstreamTarget.from_url(upstream)
         self.slots = asyncio.Semaphore(max_concurrent)
         try:
@@ -529,8 +534,14 @@ class EndpointProxy:
                 await self.send_error(writer, 403, "Forbidden")
                 return
             payload = json.loads(request.body)
-            if payload.get("model") != "x-test-2":
+            if not isinstance(payload, dict) or payload.get("model") != self.model:
                 await self.send_error(writer, 400, "Unexpected model")
+                return
+            reasoning = payload.get("reasoning")
+            if self.effort is not None and (
+                not isinstance(reasoning, dict) or reasoning.get("effort") != self.effort
+            ):
+                await self.send_error(writer, 400, "Unexpected reasoning effort")
                 return
             items = payload.get("input")
             audit = {key: payload.get(key) for key in ("model", "instructions", "tools", "reasoning")}
@@ -905,6 +916,8 @@ async def main_async() -> None:
     upstream, port, max_concurrent, log_path = environment_config()
     proxy = EndpointProxy(
         upstream=upstream,
+        model=os.environ["JTR_MODEL"],
+        effort=os.environ["JTR_EFFORT"],
         max_concurrent=max_concurrent,
         log_path=log_path,
     )

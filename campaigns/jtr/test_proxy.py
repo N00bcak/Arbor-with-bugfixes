@@ -228,6 +228,24 @@ class CampaignProxyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests, [])
         self.assertEqual(list(self.receipts.iterdir()), [])
 
+    async def test_flash_profile_binds_one_model_and_effort(self):
+        model = "deepseek-v4.1-flash"
+        with self.assertRaises(ValueError):
+            EndpointProxy(upstream="http://localhost", model="other")
+        self.proxy.model, self.proxy.effort = model, "high"
+        for bad in ({"model": "x-test-2", "reasoning": {"effort": "high"}},
+                    {"model": model}, {"model": model, "reasoning": "high"},
+                    {"model": model, "reasoning": {"effort": "medium"}}):
+            self.assertTrue((await self.fetch(body=json.dumps(bad).encode())).startswith(b"HTTP/1.1 400"))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(list(self.receipts.iterdir()), [])
+        self.replies = [response(200, SUCCESS)]
+        body = json.dumps({"model": model, "reasoning": {"effort": "high"}, "input": []}).encode()
+        self.assertTrue((await self.fetch(body=body)).startswith(b"HTTP/1.1 200"))
+        self.assertEqual(self.requests[0][-1], body)
+        receipt, = self.receipts.glob("*.json")
+        self.assertEqual(json.loads(receipt.read_text())["model"], model)
+
     def test_retry_after_parsing_and_backoff(self):
         self.assertEqual(parse_retry_after("9"), 9)
         with patch("proxy.time.time", return_value=100):

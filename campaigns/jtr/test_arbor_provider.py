@@ -10,6 +10,28 @@ import test_proxy
 
 
 class ArborProviderTest(test_proxy.CampaignProxyTest):
+    async def test_guarded_response_identity_and_status(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from arbor.core.llm.openai_responses import OpenAIResponsesProvider
+
+        model = "deepseek-v4.1-flash"
+        with patch.dict(os.environ, {"ARBOR_JTR_SOCKET": "test", "JTR_MODEL": model}):
+            provider = OpenAIResponsesProvider(model=model, api_key="local-test")
+            self.addAsyncCleanup(provider._client.close)
+            with patch.object(provider._client.responses, "create", new_callable=AsyncMock) as create:
+                for identity, status in [(None, "completed"), ("x-test-2", "completed"),
+                                         (model, "failed"), (model, "incomplete"), (model, None)]:
+                    create.return_value = SimpleNamespace(model=identity, status=status)
+                    with self.assertRaises(ValueError):
+                        await provider.create(system="test", messages=[])
+                for status in ("completed", "incomplete"):
+                    create.return_value = SimpleNamespace(
+                        model=model, status=status, output=[],
+                        incomplete_details=SimpleNamespace(reason="max_output_tokens"))
+                    result = await provider.create(system="test", messages=[])
+                    self.assertEqual(result.stop_reason, "end_turn" if status == "completed" else "max_tokens")
+
     async def test_sdk_retry(self):
         from arbor.core.llm.openai_responses import OpenAIResponsesProvider
         from arbor.core.research_time import research_run
@@ -106,7 +128,8 @@ class ArborProviderTest(test_proxy.CampaignProxyTest):
 def load_tests(loader, tests, pattern):
     # The base class supplies the same loopback fixture as the standalone tests.
     return unittest.TestSuite([ArborProviderTest("test_arbor_provider_recovers"),
-                               ArborProviderTest("test_sdk_retry")])
+                               ArborProviderTest("test_sdk_retry"),
+                               ArborProviderTest("test_guarded_response_identity_and_status")])
 
 
 if __name__ == "__main__":

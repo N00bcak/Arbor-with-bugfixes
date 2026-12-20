@@ -58,6 +58,11 @@ echo "job_id=${SLURM_JOB_ID} host=$(hostname) start=$(date -u +%Y-%m-%dT%H:%M:%S
 git -C "$ROOT/task_repo" rev-parse HEAD
 
 # SoCLaaS Responses API transport, outside the task sandbox.
+case "${JTR_MODEL_PROFILE:-legacy}" in
+  legacy) export JTR_MODEL=x-test-2 JTR_EFFORT=medium ;;
+  flash) export JTR_MODEL=deepseek-v4.1-flash JTR_EFFORT=high ;;
+  *) echo 'Unknown JTR_MODEL_PROFILE' >&2; exit 1 ;;
+esac
 export OPENAI_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 export DMT_UPSTREAM_BASE_URL="https://soclaas-api.comp.nus.edu.sg/v1"
 export DMT_PROXY_PORT=18080 DMT_PROXY_MAX_CONCURRENT=6
@@ -96,12 +101,13 @@ test -S "$ARBOR_JTR_SOCKET"
 import asyncio, os
 from arbor.core.llm.openai_responses import OpenAIResponsesProvider
 async def main():
-    provider = OpenAIResponsesProvider(model="x-test-2", api_key=os.environ["OPENAI_API_KEY"],
-        base_url="http://127.0.0.1:18080/v1", reasoning_effort="medium", timeout=180)
+    model, effort = os.environ["JTR_MODEL"], os.environ["JTR_EFFORT"]
+    provider = OpenAIResponsesProvider(model=model, api_key=os.environ["OPENAI_API_KEY"],
+        base_url="http://127.0.0.1:18080/v1", reasoning_effort=effort, timeout=180)
     reply = await provider.create(system="Reply with READY.", messages=[{"role":"user","content":"Reply with READY."}], max_tokens=65536)
-    if reply.model != "x-test-2" or reply.get_text().strip() != "READY":
+    if reply.model != model or reply.get_text().strip() != "READY":
         raise RuntimeError(f"SoCLaaS preflight failed: model={reply.model!r}, ready={reply.get_text().strip() == 'READY'}")
-    print(f"SOCLAAS PREFLIGHT OK model={reply.model} effort=medium", flush=True)
+    print(f"SOCLAAS PREFLIGHT OK model={reply.model} effort={effort}", flush=True)
 asyncio.run(main())
 CHECK
 
@@ -130,6 +136,7 @@ python3 "$CAMPAIGN/landlock_exec.py" \
   --rw "$ROOT/runtime-home/.arbor" \
   -- /usr/bin/env HOME="$ROOT/runtime-home" "$ARBOR_BIN" run \
     --config "$CAMPAIGN/config.yaml" \
+    --model "$JTR_MODEL" --reasoning-effort "$JTR_EFFORT" \
     --yes --yes-cwd "$ROOT/task_repo" \
     --no-dashboard-input --no-webui --no-followup \
     "$TASK_PROMPT" &

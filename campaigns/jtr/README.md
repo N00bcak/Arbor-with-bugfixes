@@ -5,6 +5,17 @@ runs require both `jtr_guardrails: true` and the private `ARBOR_JTR_SOCKET`.
 Use a fresh checkout. Session restart, plugins and external search are
 disabled here. Executor retries within a session still work.
 
+## SoCLaaS model selection
+
+Export `JTR_MODEL_PROFILE=flash` before submitting `run.sbatch` to pin
+`deepseek-v4.1-flash` with `high` reasoning effort. The default profile
+(`legacy`) retains `x-test-2` and `medium` for historical comparisons. The
+alias can move. The two settings differ in requested effort as well as
+model identifier. The launcher passes the selected pair to preflight,
+the proxy and the Arbor CLI. The proxy rejects other pairs. Guarded
+Responses calls require the configured response model ID and a completed
+response or a token-limit interruption eligible for recovery.
+
 ## Evaluation protocol
 
 By default the comparison uses a separate held-out judge. Set
