@@ -202,6 +202,13 @@ class LLMProvider(ABC):
     def count_tokens(self, text: str) -> int:
         """Estimate token count for a string."""
 
+    def release(self, system: str, messages: list[dict[str, Any]]) -> None:
+        """The agent loop that held this conversation has ended.
+
+        Stateless providers have nothing to free; a stateful one ends any turn
+        still waiting on a tool result that will never come.
+        """
+
 
 def make_tool_use_id() -> str:
     return f"toolu_{uuid.uuid4().hex[:24]}"

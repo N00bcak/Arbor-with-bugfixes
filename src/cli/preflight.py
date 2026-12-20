@@ -11,6 +11,7 @@ True iff all checks passed (status == "pass").
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -134,6 +135,9 @@ class PreflightChecker:
         if self.provider == "anthropic-oauth":
             return self._check_anthropic_oauth()
 
+        if self.provider == "claude-native":
+            return self._check_claude_native()
+
         if self.provider not in self._PROVIDER_ENV:
             return CheckResult(
                 "llm", "fail",
@@ -213,6 +217,25 @@ class PreflightChecker:
         who = tokens.account_email or "account"
         return CheckResult("llm", "pass",
                            f"Claude subscription token found ({who})")
+
+    @staticmethod
+    def _check_claude_native() -> CheckResult:
+        """The claude-native backend uses whatever account Claude Code is logged in to."""
+        from ..core.llm.claude_native import cli_env
+
+        hint = "install Claude Code and run `claude` once to log in"
+        if shutil.which("claude") is None:
+            return CheckResult("llm", "fail", "`claude` not found on PATH (provider=claude-native)", hint=hint)
+        try:
+            out = subprocess.run(["claude", "auth", "status", "--json"], env=cli_env(),
+                                 capture_output=True, text=True, timeout=30).stdout
+            status = json.loads(out)
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            return CheckResult("llm", "fail", f"could not read `claude auth status`: {exc}", hint=hint)
+        if not isinstance(status, dict) or status.get("loggedIn") is not True:
+            return CheckResult("llm", "fail", "Claude Code is not logged in (provider=claude-native)", hint=hint)
+        return CheckResult("llm", "pass", f"Claude Code logged in ({status.get('authMethod')}, "
+                                          f"{status.get('subscriptionType') or 'API'})")
 
     # ── Check 2: codebase ──────────────────────────────────────────
 

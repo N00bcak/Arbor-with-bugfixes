@@ -193,6 +193,33 @@ three:
     get your account rate-limited or banned. This path is opt-in and unsupported — prefer a
     standard `ANTHROPIC_API_KEY` for anything you care about.
 
+!!! note "Native Claude Code sessions (`claude-native`)"
+    With Claude Code installed and logged in, Arbor can run its model calls through
+    `claude -p` instead of calling an API, so it runs on that account, a Claude
+    subscription included, with no API key.
+
+    ```yaml
+    llm:
+      provider: claude-native
+      model: opus              # any `claude --model` value
+      reasoning_effort: low    # passed as `--effort`
+    ```
+
+    Each Arbor conversation (the coordinator, each executor, each helper call) is one
+    Claude Code session with no built-in tools, settings or CLAUDE.md. Arbor's tools are
+    served by a small MCP server that holds each call until Arbor has run the tool, then
+    returns Arbor's real result, so the model sees genuine tool calls and results as it
+    would through the API. Only when Arbor compacts a conversation, or a turn cannot
+    continue, is a new session rebuilt from a transcript of the history. Usage is
+    reported per Claude Code turn rather than per model call, and counts against the
+    account's usage limits. A session released while blocked on a tool may
+    lack the current turn's aggregate usage.
+
+    The existing `claude-cli` provider retains its structured JSON and optional
+    `ARBOR_CLAUDE_SOCKET` transport. The native provider requires a local
+    Claude executable on the compute host. The SoCLaaS JTR batch script
+    continues to select Responses. Native sessions do not use that proxy.
+
 ### 3. Per-project: a config file
 
 When a project needs its own durable settings, drop a YAML file in it. Arbor auto-detects

@@ -12,12 +12,12 @@ from __future__ import annotations
 # display order. Each is a single-axis value that maps 1:1 onto a backend, so
 # the config file reads the same as the menu. `auto` resolves to one of the
 # concrete three at setup time.
-PROVIDER_CHOICES = ("auto", "openai-responses", "openai-chat", "openai-oauth", "anthropic", "claude-cli", "anthropic-oauth")
+PROVIDER_CHOICES = ("auto", "openai-responses", "openai-chat", "openai-oauth", "anthropic", "claude-cli", "claude-native", "anthropic-oauth")
 
 # Concrete providers Arbor can store + serve after `auto` is resolved. `litellm`
 # stays a valid backend for back-compat / advanced hand-edited configs, but is
 # no longer advertised in the menu.
-_BACKEND_PROVIDERS = {"anthropic", "claude-cli", "anthropic-oauth", "openai-responses", "openai-chat", "openai-oauth", "litellm"}
+_BACKEND_PROVIDERS = {"anthropic", "claude-cli", "claude-native", "anthropic-oauth", "openai-responses", "openai-chat", "openai-oauth", "litellm"}
 VALID_OPENAI_APIS = {"chat", "responses"}
 
 # Intake-agent LLM call budget — seeded into the agent config by ``run`` and
@@ -87,6 +87,8 @@ def default_model_for_provider(provider: str | None) -> str | None:
     that must persist a concrete string substitute :data:`DEFAULT_CLAUDE_MODEL`.
     """
     canon = canonical_provider(provider)
+    if canon == "claude-native":
+        return "sonnet"
     if canon == "openai-oauth":
         return DEFAULT_OPENAI_OAUTH_MODEL
     if canon == "anthropic-oauth":

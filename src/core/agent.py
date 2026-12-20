@@ -267,6 +267,10 @@ class Agent:
             return await self._run_loop(user_message)
         finally:
             await self._aclose_tools()
+            # Test doubles stand in for providers without the full interface.
+            release = getattr(self.provider, "release", None)
+            if release is not None:
+                release(self.system_prompt, self.messages)
 
     async def _aclose_tools(self) -> None:
         """Release tool-owned background resources when the agent finishes.

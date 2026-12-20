@@ -63,14 +63,14 @@ def __getattr__(name: str) -> Any:
 def resolve_backend(provider: str | None, openai_api: str | None, model: str | None, base_url: str | None) -> str:
     """Collapse the (provider, openai_api) config onto one backend id.
 
-    Returns one of: ``anthropic`` | ``anthropic-oauth`` | ``openai-oauth`` |
+    Returns one of: ``claude-cli`` | ``claude-native`` | ``anthropic`` | ``anthropic-oauth`` | ``openai-oauth`` |
     ``openai-responses`` | ``openai-chat`` | ``litellm``. ``provider="auto"``
     (the default) routes by model name:
     a ``claude*`` model on the default endpoint uses the native Anthropic
     backend (prompt caching); everything else uses litellm.
     """
     p = (provider or "auto").lower()
-    if p == "claude-cli":
+    if p in ("claude-cli", "claude-native"):
         return p
     if p in ("claude", "anthropic"):
         return "anthropic"
@@ -101,6 +101,10 @@ def create_provider(config: AgentConfig) -> LLMProvider:
     """
     backend = resolve_backend(config.provider, config.openai_api, config.model, config.base_url)
 
+    if backend == "claude-native":
+        from .llm.claude_native import ClaudeNativeProvider
+        return ClaudeNativeProvider(config.model, timeout=config.llm_timeout,
+                                    reasoning_effort=config.reasoning_effort)
     if backend == "claude-cli":
         from .llm.claude_cli import ClaudeCLIProvider
         return ClaudeCLIProvider(config.model, config.llm_timeout, config.reasoning_effort)

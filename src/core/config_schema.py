@@ -184,7 +184,7 @@ class LLMConfig(BaseModel):
 
     @model_validator(mode="after")
     def _default_model_for_provider(self) -> "LLMConfig":
-        """Pick a sensible default model when one wasn't given for OpenAI.
+        """Pick a default model for OpenAI-compatible APIs or native Claude sessions.
 
         ``model_fields_set`` distinguishes an explicit model from the schema
         default, so this only fires when the user left ``model`` unset.
@@ -192,6 +192,8 @@ class LLMConfig(BaseModel):
         openai_like = {"openai", "openai-responses", "openai-chat", "litellm"}
         if "model" not in self.model_fields_set and self.provider in openai_like:
             self.model = "gpt-4o"
+        if "model" not in self.model_fields_set and self.provider == "claude-native":
+            self.model = "sonnet"
         return self
 
 
