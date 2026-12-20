@@ -63,6 +63,22 @@ case "${JTR_MODEL_PROFILE:-legacy}" in
   flash) export JTR_MODEL=deepseek-v4.1-flash JTR_EFFORT=high ;;
   *) echo 'Unknown JTR_MODEL_PROFILE' >&2; exit 1 ;;
 esac
+# The public "arbor run" entrypoint takes --config, unlike the internal
+# coordinator parser which also has individual model flags.
+EFFECTIVE="$ROOT/logs/config_${SLURM_JOB_ID}.yaml"
+"$ARBOR_PY" - "$CAMPAIGN/config.yaml" "$EFFECTIVE" <<'PROFILE'
+import os, sys, yaml
+from arbor.core.config_resolve import resolve_config
+with open(sys.argv[1]) as source:
+    settings = yaml.safe_load(source)
+model, effort = os.environ["JTR_MODEL"], os.environ["JTR_EFFORT"]
+settings["llm"].update(model=model, reasoning_effort=effort)
+with open(sys.argv[2], "x") as output:
+    yaml.safe_dump(settings, output, sort_keys=False)
+config = resolve_config(yaml_path=sys.argv[2], role="coordinator")
+if (config.effective_meta_model, config.llm.model, config.llm.reasoning_effort) != (model, model, effort):
+    raise RuntimeError("JTR profile mismatch")
+PROFILE
 export OPENAI_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 export DMT_UPSTREAM_BASE_URL="https://soclaas-api.comp.nus.edu.sg/v1"
 export DMT_PROXY_PORT=18080 DMT_PROXY_MAX_CONCURRENT=6
@@ -130,13 +146,12 @@ python3 "$CAMPAIGN/landlock_exec.py" \
   --ro "$HOME/.cache/tiktoken" \
   --ro "$HOME/.venvs/arbor" \
   --ro "$SOURCE" --ro "$PYTHONPATH" \
-  --ro "$CAMPAIGN/config.yaml" \
+  --ro "$EFFECTIVE" \
   --rw "$ROOT/task_repo" \
   --rw "$TMPDIR" \
   --rw "$ROOT/runtime-home/.arbor" \
   -- /usr/bin/env HOME="$ROOT/runtime-home" "$ARBOR_BIN" run \
-    --config "$CAMPAIGN/config.yaml" \
-    --model "$JTR_MODEL" --reasoning-effort "$JTR_EFFORT" \
+    --config "$EFFECTIVE" \
     --yes --yes-cwd "$ROOT/task_repo" \
     --no-dashboard-input --no-webui --no-followup \
     "$TASK_PROMPT" &
