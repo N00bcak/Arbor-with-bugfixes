@@ -220,6 +220,18 @@ three:
     Claude executable on the compute host. The SoCLaaS JTR batch script
     continues to select Responses. Native sessions do not use that proxy.
 
+### Event privacy
+
+New event logs and the dashboard exclude private thinking blocks. Model
+errors in the event stream include a category and exception type instead of
+the provider response. Tool calls, tool output previews, usage and judge
+events remain visible. The companion filters thinking when it renders messages.
+
+Treat checkpoints, optional token traces, provider session files and older
+logs as sensitive. Arbor still replays provider history, including signed
+blocks when required. This filter cannot identify reasoning copied into
+ordinary tool arguments or other public text.
+
 ### 3. Per-project: a config file
 
 When a project needs its own durable settings, drop a YAML file in it. Arbor auto-detects

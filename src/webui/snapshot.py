@@ -38,7 +38,6 @@ def empty_state_dict() -> dict[str, Any]:
         "tokens": {"input": 0, "output": 0},
         "cache": {"read": 0, "creation": 0, "uncached": 0, "hit_rate": 0},
         "tree": [],
-        "thinking": [],
         "agents": {},
         "idle_seconds": None,
         # Interactive surfaces (filled by state_to_dict / the server).
@@ -164,7 +163,6 @@ def state_to_dict(s: Any) -> dict[str, Any]:
             "hit_rate": round(s.cache_hit_rate, 4),
         },
         "tree": tree,
-        "thinking": [{"agent": a, "text": t} for a, t in list(s.thinking_feed)],
         "agents": agents,
         "idle_seconds": round(now - s.last_activity_at, 1) if s.last_activity_at else None,
         "companion": companion,

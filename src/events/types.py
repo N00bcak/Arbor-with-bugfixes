@@ -55,7 +55,6 @@ USER_INPUT_RECEIVED = "user.input_received"
 # cache governance (#13) and HITL (#2/#10/#11). ADDED ONLY — never rename the
 # constants above; external tooling joins on the string values.
 # Payload schemas live in events/payloads.py (the typed face of this contract).
-THINKING_DELTA = "llm.thinking_delta"     # {node_id, text, agent}
 TOOL_START = "tool.start"                 # {name, args_preview, agent, node_id}
 TOOL_END = "tool.end"                     # {name, ok, duration, output_preview, agent, node_id}
 CACHE_STAT = "llm.cache_stat"             # {cache_read, cache_write, miss, total}

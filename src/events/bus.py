@@ -86,6 +86,9 @@ class EventBus:
                 log.debug("async event subscriber failed for %s", event_type, exc_info=True)
 
     def _collect(self, event_type: str) -> list[Callable]:
+        # Older producers may still send this event, including during replay.
+        if event_type == "llm.thinking_delta":
+            return []
         return (
             self._subscribers.get(event_type, [])
             + self._subscribers.get(WILDCARD, [])

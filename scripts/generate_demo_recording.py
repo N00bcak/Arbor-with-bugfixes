@@ -64,10 +64,6 @@ def _llm(t: Timeline, agent: str, node: str, tin: int, tout: int, *, dt: float =
     })
 
 
-def _think(t: Timeline, agent: str, node: str, text: str, *, dt: float = 0.8) -> None:
-    t.emit(dt, ev.THINKING_DELTA, {"agent": agent, "node_id": node, "text": text})
-
-
 def _tool(t: Timeline, agent: str, node: str, name: str, preview: str,
           *, ok: bool = True, dur: float = 2.0, gap: float = 0.5) -> None:
     t.emit(gap, ev.TOOL_START, {"name": name, "args_preview": preview, "agent": agent, "node_id": node})
@@ -79,11 +75,9 @@ def _explore(t: Timeline, node: str, branch: str, tools: list[tuple[str, str]],
     """One executor exploration: start → reason/edit/test → end."""
     agent = f"sub:{node}"
     t.emit(0.6, ev.EXECUTOR_START, {"node_id": node, "idea": "", "branch": branch})
-    _think(t, agent, node, "Reading solver.py and the eval harness to find the hot path.")
     for name, preview in tools:
         _tool(t, agent, node, name, preview, dur=2.4, gap=0.6)
         _llm(t, agent, node, 9200, 540)
-    _think(t, agent, node, "Running the dev split to score this change.")
     _tool(t, agent, node, "Bash", "python eval.py --split dev", dur=dur, gap=0.4)
     end = {"node_id": node, "duration": dur, "tokens": 41000, "status": status}
     if score is not None:
@@ -100,8 +94,6 @@ def build() -> Timeline:
     # ── Cycle 1: vectorize the brute-force distance computation ──
     t.emit(0.4, ev.CYCLE_START, {"cycle_num": 1, "total_cycles": 8})
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "observe"})
-    _think(t, "coordinator", "", "Baseline is a Python double loop over training points. "
-            "The distance matrix is the obvious first target.")
     _tool(t, "coordinator", "", "TreeView", "", dur=0.6)
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "ideate"})
     t.emit(0.6, ev.IDEA_PROPOSED, {
@@ -115,8 +107,6 @@ def build() -> Timeline:
         ("EditFile", "solver.py: replace loop with np.linalg.norm broadcast"),
     ], score=3.2, status="done", dur=6.0)
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "backprop"})
-    _think(t, "coordinator", "n1", "3.2× speedup, accuracy unchanged on held-out. "
-            "Broadcasting removes the Python loop overhead. Keep it.")
     t.emit(0.5, ev.IDEA_COMPLETED, {"node_id": "n1", "score": 3.2, "status": "done"})
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "decide"})
     t.emit(0.6, ev.IDEA_MERGED, {"node_id": "n1", "from_score": 1.0, "to_score": 3.2,
@@ -126,8 +116,6 @@ def build() -> Timeline:
     # ── Cycle 2: spatial index ──
     t.emit(0.4, ev.CYCLE_START, {"cycle_num": 2, "total_cycles": 8})
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "ideate"})
-    _think(t, "coordinator", "", "Vectorizing helped but it is still O(n²). A spatial "
-            "index should dominate for the held-out query sizes.")
     t.emit(0.6, ev.IDEA_PROPOSED, {
         "node_id": "n2", "parent_id": "n1",
         "hypothesis": "Replace brute force with scipy.spatial.cKDTree",
@@ -138,8 +126,6 @@ def build() -> Timeline:
         ("EditFile", "solver.py: build cKDTree(train), query(k)"),
     ], score=8.7, status="done", dur=5.4)
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "backprop"})
-    _think(t, "coordinator", "n2", "8.7×. The KD-tree turns the query into O(log n). "
-            "Big win — merge onto the trunk.")
     t.emit(0.5, ev.IDEA_COMPLETED, {"node_id": "n2", "score": 8.7, "status": "done"})
     t.emit(0.6, ev.IDEA_MERGED, {"node_id": "n2", "from_score": 3.2, "to_score": 8.7,
                                  "branch": "arbor/n2-ckdtree"})
@@ -157,8 +143,6 @@ def build() -> Timeline:
         ("EditFile", "solver.py: add @njit kernel"),
     ], score=6.1, status="done", dur=7.2)
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "backprop"})
-    _think(t, "coordinator", "n3", "6.1× — slower than the cKDTree trunk (8.7×). The JIT "
-            "kernel re-introduces the brute-force scan. Prune.")
     t.emit(0.5, ev.IDEA_PRUNED, {"node_id": "n3",
                                  "reason": "regression vs trunk (6.1× < 8.7×)"})
     t.emit(0.4, ev.CYCLE_END, {"cycle_num": 3, "duration": 18.0})
@@ -175,8 +159,6 @@ def build() -> Timeline:
         ("EditFile", "solver.py: vectorize query over the full batch, workers=-1"),
     ], score=11.4, status="done", dur=4.8)
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "backprop"})
-    _think(t, "coordinator", "n4", "11.4×. Amortizing tree traversal across the batch and "
-            "using all cores compounds with the index. Merge.")
     t.emit(0.5, ev.IDEA_COMPLETED, {"node_id": "n4", "score": 11.4, "status": "done"})
     t.emit(0.6, ev.IDEA_MERGED, {"node_id": "n4", "from_score": 8.7, "to_score": 11.4,
                                  "branch": "arbor/n4-batch"})
@@ -198,8 +180,6 @@ def build() -> Timeline:
         ("EditFile", "solver.py: cast to float32, np.ascontiguousarray"),
     ], score=13.1, status="done", dur=4.2)
     t.emit(0.3, ev.PHASE_CHANGE, {"phase": "backprop"})
-    _think(t, "coordinator", "n5", "13.1× and accuracy holds on the held-out split. "
-            "float32 halves the bytes the tree touches. Merge.")
     t.emit(0.5, ev.IDEA_COMPLETED, {"node_id": "n5", "score": 13.1, "status": "done"})
     t.emit(0.6, ev.IDEA_MERGED, {"node_id": "n5", "from_score": 11.4, "to_score": 13.1,
                                  "branch": "arbor/n5-float32"})

@@ -6,9 +6,9 @@ OpenAI-compatible proxy, ...) all go through ``litellm.acompletion`` here, while
 Claude (signed thinking blocks) and the OpenAI Responses API (encrypted
 reasoning items) keep their native providers where the chain *is* preserved.
 
-Reasoning is **display-only**: ``reasoning_content`` is captured for live
-streaming (THINKING_DELTA) but never replayed — chat completions treats it as an
-output-only field, so it cannot be fed back (see :class:`OpenAICompatProvider`).
+The agent omits thinking blocks from its public events. Chat completions
+treats ``reasoning_content`` as output-only, so it cannot be fed back
+(see :class:`OpenAICompatProvider`).
 
 This subclass reuses all of :class:`OpenAICompatProvider`'s message conversion,
 streaming, and parsing; it only swaps the transport via ``_acompletion``.

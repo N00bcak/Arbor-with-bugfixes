@@ -1520,8 +1520,7 @@ class RunDashboard:
         b.on(ev.LLM_CALL,            s.on_llm_call)
         b.on(ev.LLM_ERROR,           s.on_llm_error)
         b.on(ev.CONVERGENCE_REACHED, s.on_convergence)
-        # Live reasoning panel (#6): streamed thinking + per-agent tool activity.
-        b.on(ev.THINKING_DELTA,      s.on_thinking_delta)
+        # Live activity panel (#6): per-agent tool activity.
         b.on(ev.TOOL_START,          s.on_tool_start)
         b.on(ev.TOOL_END,            s.on_tool_end)
         b.on(ev.HEARTBEAT,           s.on_heartbeat)
@@ -1567,7 +1566,7 @@ class RunDashboard:
             has_gate=s.pending_gate is not None,
             has_reply=self._reply_visible(),
             has_chart=s.show_chart and self._has_chart_data(),
-            has_reasoning=bool(s.thinking_feed or s.agent_activity),
+            has_reasoning=bool(s.agent_activity),
             reply_pref=avail // 3,
             header_h=header_h,
             reply_expanded=s.reply_expanded,
@@ -1800,7 +1799,7 @@ class RunDashboard:
         that's still being explored.
         """
         s = self.state
-        # The idea tree is now a bordered panel (matching the reasoning panel)
+        # The idea tree is now a bordered panel (matching the activity panel)
         # so it reads as a distinct "what we're exploring" surface. Glyph legend
         # rides the bottom border; the title says what the panel is.
         panel_title = Text("idea tree", style="bold cyan")
@@ -1981,7 +1980,7 @@ class RunDashboard:
 
         Plain typed input is answered here by a *separate* read-only agent that
         never touches the research run. To influence the agent, use /steer.
-        The research agent's own activity lives in the reasoning panel.
+        The research agent's own activity lives in the activity panel.
 
         Two modes: a compact peek (last exchange trimmed, with a pointer to the
         full answer), and an expanded scrollable reader (Tab / /reply) that
@@ -2090,18 +2089,18 @@ class RunDashboard:
                      border_style="magenta", padding=(0, 1))
 
     def _render_reasoning(self) -> Panel:
-        """Live reasoning panel (#6): per-agent tool activity + recent thinking,
-        attributed by agent label so parallel executors stay distinguishable.
+        """Live activity panel (#6): the current tool per agent, attributed by
+        agent label so parallel executors stay distinguishable.
 
-        Fed by the bus (THINKING_DELTA / TOOL_START / TOOL_END / HEARTBEAT),
+        Fed by the bus (TOOL_START / TOOL_END / HEARTBEAT),
         independent of the now-line that the legacy DISPLAY_HOOK still drives."""
         s = self.state
         now = time.monotonic()
         grid = Table.grid(padding=(0, 0))
         grid.add_column(overflow="fold")
 
-        # Zone A — current tool per agent, running entries first so a live
-        # executor never scrolls off behind finished ones.
+        # Running entries first so a live executor never scrolls off behind
+        # finished ones.
         try:
             items = list(s.agent_activity.items())
         except RuntimeError:        # event thread added an agent mid-iteration
@@ -2128,20 +2127,10 @@ class RunDashboard:
                             style="bright_black")
             grid.add_row(line)
 
-        if shown and s.thinking_feed:
-            grid.add_row(Text(""))
+        if not shown:
+            grid.add_row(Text.from_markup("[dim]no activity yet[/]"))
 
-        # Zone B — recent streamed reasoning, attributed and dimmed.
-        for agent, text in list(s.thinking_feed)[-5:]:
-            line = Text()
-            line.append(f"{agent}  ", style="bright_black")
-            line.append(text, style="dim")
-            grid.add_row(line)
-
-        if not shown and not s.thinking_feed:
-            grid.add_row(Text.from_markup("[dim]no reasoning yet[/]"))
-
-        title = Text("reasoning", style="bold blue")
+        title = Text("activity", style="bold blue")
         title.append("  · what the agents are doing now", style="dim")
         if s.last_activity_at:
             idle = now - s.last_activity_at

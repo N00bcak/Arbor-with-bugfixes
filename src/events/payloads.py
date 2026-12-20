@@ -26,15 +26,7 @@ from typing import Any, TypedDict
 from . import types as E
 
 
-# ── Streaming reasoning / tool activity (#6 tree viz, #7 WebUI) ──────────────
-
-class ThinkingDelta(TypedDict):
-    """``THINKING_DELTA`` — one chunk of streamed model reasoning."""
-
-    node_id: str            # tree node the agent is working on ("" for coordinator root)
-    text: str               # incremental thinking text (append to prior deltas)
-    agent: str              # "coordinator" | "sub:<node_id>" | "search"
-
+# ── Streaming tool activity (#6 tree viz, #7 WebUI) ─────────────────────────
 
 class ToolStart(TypedDict):
     """``TOOL_START`` — a tool call began."""
@@ -113,7 +105,6 @@ class Heartbeat(TypedDict):
 #: the constants themselves (not string literals) so the values can never drift
 #: from :mod:`events.types`.
 PAYLOAD_SCHEMAS: dict[str, type] = {
-    E.THINKING_DELTA: ThinkingDelta,
     E.TOOL_START: ToolStart,
     E.TOOL_END: ToolEnd,
     E.CACHE_STAT: CacheStat,

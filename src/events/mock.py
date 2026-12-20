@@ -30,8 +30,6 @@ MOCK_SCRIPT: list[tuple[str, dict[str, Any]]] = [
     (E.SESSION_START, {"task": "Improve validation accuracy", "cwd": "/repo", "provider": "claude", "model": "claude-sonnet-4-6"}),
     (E.CYCLE_START, {"cycle_num": 1, "total_cycles": 3}),
     (E.PHASE_CHANGE, {"phase": "ideate"}),
-    (E.THINKING_DELTA, {"node_id": "", "text": "Two angles look promising: ", "agent": "coordinator"}),
-    (E.THINKING_DELTA, {"node_id": "", "text": "stronger augmentation and a cosine LR schedule.", "agent": "coordinator"}),
     (E.IDEA_PROPOSED, {"node_id": "n1", "hypothesis": "Add RandAugment", "parent_id": None}),
     (E.AWAIT_USER, {"kind": "idea_review", "prompt": "Run idea n1?", "node_id": "n1", "options": ["approve", "skip", "edit"]}),
     (E.USER_INPUT_RECEIVED, {"node_id": "n1", "value": "approve"}),

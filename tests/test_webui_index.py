@@ -31,10 +31,12 @@ def test_page_wires_the_sse_and_input_contract() -> None:
 
 
 def test_page_consumes_documented_snapshot_fields() -> None:
+    assert "llm.thinking_delta" not in INDEX
+    assert "tool.start" in INDEX
     # If snapshot.py renames any of these, the page silently loses that data.
     for field in ("run_name", "task", "model", "phase", "cycle_num", "total_cycles",
                   "best_score", "baseline_score", "metric_direction", "best_score_history",
-                  "tokens", "cache", "hit_rate", "tree", "counters", "thinking",
+                  "tokens", "cache", "hit_rate", "tree", "counters",
                   "companion", "gate", "interactive"):
         assert field in INDEX, f"page no longer references snapshot field {field!r}"
 

@@ -52,11 +52,11 @@ def _render_block(block: Any) -> str:
         return block
     if not isinstance(block, dict):
         return str(block)
+    if _is_reasoning(block):
+        return ""
     btype = block.get("type")
     if btype == "text":
         return block.get("text", "")
-    if btype == "thinking":
-        return "[thinking] " + (block.get("thinking") or block.get("text") or "")
     if btype == "tool_use":
         args = json.dumps(block.get("input"), ensure_ascii=False)
         return f"[tool_call {block.get('name')}] {args[:_MAX_BLOCK_CHARS]}"
@@ -64,15 +64,23 @@ def _render_block(block: Any) -> str:
         content = block.get("content")
         if isinstance(content, list):
             content = " ".join(_render_block(b) for b in content)
+        elif isinstance(content, dict):
+            content = _render_block(content)
         return f"[tool_result] {str(content)[:_MAX_BLOCK_CHARS]}"
     return json.dumps(block, ensure_ascii=False)[:_MAX_BLOCK_CHARS]
+
+
+def _is_reasoning(block: Any) -> bool:
+    """Model reasoning replayed for the provider's sake, never shown to the companion."""
+    return isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking", "reasoning")
 
 
 def _render_message(msg: dict[str, Any]) -> str:
     role = msg.get("role", "?")
     content = msg.get("content", "")
     if isinstance(content, list):
-        body = "\n".join(_render_block(b) for b in content if b is not None)
+        body = "\n".join(_render_block(b) for b in content
+                         if b is not None and not _is_reasoning(b))
     else:
         body = _render_block(content)
     return f"### {role}\n{body.strip()}"
@@ -104,14 +112,14 @@ def serialize_transcript(messages: list[dict[str, Any]]) -> str:
 
 
 class ResearchStateTool(Tool):
-    """Read the CURRENT research state: idea-tree summary, recent reasoning/tool
+    """Read the CURRENT research state: idea-tree summary, recent tool
     activity, and any messages the agent produced *since* this companion's
     snapshot. Use when the user asks what the agent is doing now."""
 
     name = "read_research_state"
     description = (
         "Read the CURRENT state of the running research agent: a summary of its "
-        "idea tree (nodes, scores, best), its recent reasoning and tool activity, "
+        "idea tree (nodes, scores, best), its recent tool activity, "
         "and any new messages since the conversation snapshot you were given. "
         "Call this whenever the user asks what the agent is doing *now* or about "
         "progress after the point where your snapshot ends."
@@ -176,9 +184,7 @@ class ResearchStateTool(Tool):
                 continue
             t = e.get("type", "")
             d = e.get("data", {})
-            if t == "llm.thinking_delta":
-                out.append(f"  think[{d.get('agent')}]: {str(d.get('text',''))[:120]}")
-            elif t == "tool.start":
+            if t == "tool.start":
                 out.append(f"  tool[{d.get('agent')}] {d.get('name')} {str(d.get('args_preview',''))[:80]}")
             elif t.startswith("idea."):
                 out.append(f"  {t}: {d.get('node_id','')} {d.get('hypothesis','')}")
@@ -205,7 +211,7 @@ research, run experiments, or talk to the research agent.
 
 Grounding:
 - The conversation below is a snapshot of the research agent's full history \
-(its reasoning, tool calls, and results) at the moment this session opened. \
+(its tool calls and results) at the moment this session opened. \
 Treat it as data to answer questions about.
 - It may be stale — the agent keeps working. When the user asks about the \
 CURRENT state or progress, call `read_research_state` to pull the live idea \

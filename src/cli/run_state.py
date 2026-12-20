@@ -10,9 +10,9 @@ Two facts to keep in mind:
    thread) and from the event loop (bus + tool hook). Updates are
    small dict/deque writes; we guard the few non-atomic transitions
    with ``self._lock``.
- - We never store the giant raw payloads (full tool outputs, assistant
-   reasoning text). Those live in events.jsonl / REPORT.md. The state
-   only keeps what the UI needs.
+ - We never store the giant raw payloads (full tool outputs). Those
+   live in events.jsonl / REPORT.md. The state only keeps what the UI
+   needs.
 """
 
 from __future__ import annotations
@@ -212,13 +212,10 @@ class RunState:
     gate_discussion_busy: bool = False
     gate_discussion_busy_since: float = 0.0
 
-    # ── live reasoning (#6) — streamed thinking + per-agent tool activity ──
-    # Fed by the bus events THINKING_DELTA / TOOL_START / TOOL_END / HEARTBEAT
-    # (attributed by agent label + node_id), rendered in the reasoning panel.
-    # Purely additive: independent of the legacy DISPLAY_HOOK / now_action path.
-    thinking_feed: deque[tuple[str, str]] = field(
-        default_factory=lambda: deque(maxlen=10)
-    )
+    # ── live activity (#6) — per-agent tool activity ──
+    # Fed by the bus events TOOL_START / TOOL_END / HEARTBEAT (attributed by
+    # agent label + node_id), rendered in the activity panel. Purely additive:
+    # independent of the legacy DISPLAY_HOOK / now_action path.
     # agent label -> current tool: {"tool", "node_id", "started_at", "ok"}.
     # ok is None while running, True/False once the tool finished.
     agent_activity: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -628,18 +625,9 @@ class RunState:
         if isinstance(final, (int, float)):
             self._bump_best(final)
 
-    # ── live reasoning (#6): bus handlers for the reasoning panel ──
+    # ── live activity (#6): bus handlers for the activity panel ──
     # Attributed by agent label ("coordinator" | "sub:<node_id>" | "search") so the
-    # panel can show which executor is reasoning/acting during parallel runs.
-
-    def on_thinking_delta(self, e: Any) -> None:
-        text = (e.data.get("text") or "").strip()
-        if not text:
-            return
-        agent = e.data.get("agent") or "meta"
-        self.thinking_feed.append((agent, _short(text, 200)))
-        self.last_activity_at = time.monotonic()
-        self.mark_dirty()
+    # panel can show which executor is acting during parallel runs.
 
     def on_tool_start(self, e: Any) -> None:
         agent = e.data.get("agent") or "meta"

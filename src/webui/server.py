@@ -3,7 +3,7 @@
 Zero third-party deps — a threaded ``http.server`` with a Server-Sent Events
 stream. The same ``EventBus`` the terminal dashboard consumes is fanned out to
 any connected browser; the page renders a snapshot of ``RunState`` plus the live
-thinking/tool stream. Read-only: the browser only observes.
+tool stream. Read-only: the browser only observes.
 
 Engine safety: the bus subscriber runs in the orchestrator's emit thread, so it
 must never block. It does a non-blocking put onto each client's *bounded* queue

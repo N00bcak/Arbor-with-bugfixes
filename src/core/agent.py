@@ -18,7 +18,7 @@ from .research_time import provider_wait
 from .config import AgentConfig
 from .context import ContextManager
 from .experiment import ExperimentTracker, GitManager
-from .llm.base import LLMProvider, LLMResponse, ThinkingBlock, ToolCall, ToolResultBlock
+from .llm.base import LLMProvider, LLMResponse, ToolCall, ToolResultBlock
 from .tools.base import Tool, ToolRejection
 
 log = logging.getLogger(__name__)
@@ -396,16 +396,6 @@ class Agent:
             if history:
                 self.messages.append({"role": "assistant", "content": history})
 
-            # Stream the model's reasoning to observers (contract 2). The loop
-            # is non-streaming, so each thinking block is emitted whole.
-            for block in response.content:
-                if isinstance(block, ThinkingBlock) and block.text:
-                    self._emit_event("llm.thinking_delta", {
-                        "node_id": self.config.node_id,
-                        "text": block.text,
-                        "agent": self.config.agent_label,
-                    })
-
             # 4. Handle max_tokens cutoff — retry with recovery message
             if response.stop_reason == "max_tokens":
                 _print_status("Output was cut off (max_tokens). Sending recovery prompt...")
@@ -649,9 +639,19 @@ class Agent:
                     ]
                 )
 
+                # Exceptions can echo model history. Use only structured metadata
+                # for logs and observers, keeping the original for retry decisions.
+                category = "context" if is_context_error else (
+                    "transient" if is_transient_error else "provider"
+                )
+                code = getattr(e, "status_code", None)
+                code = code if type(code) is int else None
+                diagnostic = f"{category} {type(e).__name__}"
+                if code is not None:
+                    diagnostic += f" (HTTP {code})"
                 log.error(
                     "LLM call failed (turn %d, attempt %d/%d): %s",
-                    turn, attempt, max_attempts, e,
+                    turn, attempt, max_attempts, diagnostic,
                 )
                 self._emit_event("llm.error", {
                     "provider": self.config.provider,
@@ -660,21 +660,23 @@ class Agent:
                     "attempt": attempt,
                     "max_attempts": max_attempts,
                     "retrying": attempt < max_attempts,
-                    "error": str(e),
+                    "error": diagnostic,
+                    "category": category,
+                    "status_code": code,
                 })
 
                 if not is_context_error:
                     non_transient_max_attempts = min(2, max_attempts)
                     attempt_limit = max_attempts if is_transient_error else non_transient_max_attempts
                     if attempt >= attempt_limit:
-                        _print_status(f"LLM error after {attempt} attempts: {e}")
+                        _print_status(f"LLM error after {attempt} attempts: {diagnostic}")
                         return None
                     delay = _retry_delay(
                         attempt=attempt,
                         base_delay=self.config.llm_retry_base_delay if is_transient_error else 2.0,
                         max_delay=self.config.llm_retry_max_delay if is_transient_error else 5.0,
                     )
-                    _print_status(f"LLM error, retrying in {delay}s: {e}")
+                    _print_status(f"LLM error, retrying in {delay}s: {diagnostic}")
                     with provider_wait(backoff=True):
                         await asyncio.sleep(delay)
                     continue
