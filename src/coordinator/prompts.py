@@ -334,10 +334,20 @@ def _arbor_cycle_protocol_section(config: CoordinatorConfig) -> str:
             from .jtr_prompts import IDEATE
             ideate_body = IDEATE
         check = ("repeat evaluation on the same 20 development queries" if os.getenv("JTR_PROTOCOL")=="dev20-repeat" else "held-out evaluation")
-        finish = """## When to Stop
+        repeat = f"Repeat until you exhaust promising directions or reach {config.max_cycles} cycles."
+        if config.jtr_fixed_cycles:
+            repeat = f"Continue until Arbor counts {config.max_cycles} cycles. Check progress with TreeView."
+            finish = """### Finish
+Before the cycle cap, continue the research loop. Never prune proposals
+just to spend cycles. At the cap, complete the last
+promotion decision and review, then give a brief text-only report."""
+        elif config.jtr_text_completion:
+            finish = """## When to Stop
 - All directions explored and pruned/merged
 - Diminishing returns across recent experiments
-- No promising ideas remaining""" if config.jtr_text_completion else """### Finish
+- No promising ideas remaining"""
+        else:
+            finish = """### Finish
 Every response must call a tool. Text alone never ends the search.
 After at least one experiment, call FinishResearch alone with a brief
 summary explaining why you are stopping. Use cycle_limit at the cap,
@@ -351,7 +361,7 @@ Arbor already measured both baselines and owns evaluation commands, Git,
 scores and status. Read README.md and inspect the tracked source.
 
 ## Iterative Research Loop
-Repeat until you exhaust promising directions or reach {config.max_cycles} cycles.
+{repeat}
 
 ### Step 1: OBSERVE
 Use Read, Grep, Glob and Inspect for code, history and verified diffs.

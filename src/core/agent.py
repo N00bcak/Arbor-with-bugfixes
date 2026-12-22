@@ -291,7 +291,11 @@ class Agent:
             _print_user(user_message)
         no_tool_nudges = 0
         completion = self.config.completion_tool
-        require_complete = bool(completion or self.config.require_complete_response)
+        continuation = self.config.text_continuation
+        last_progress = None
+        require_complete = bool(completion or continuation or self.config.require_complete_response)
+        if continuation and (completion or self.config.yield_on_text):
+            raise ValueError("Text continuation requires autonomous text completion")
         if completion and (completion not in self.tools or self.config.yield_on_text):
             raise ValueError("An autonomous completion tool must be registered")
 
@@ -459,22 +463,39 @@ class Agent:
 
             # 6. Check tool calls
             if not tool_calls:
-                if completion:
+                if continuation or completion:
+                    notice = None
+                    if continuation:
+                        request = continuation()
+                        if request is None:
+                            self.stop_reason = "finished"
+                            return text
+                        if turn == self.config.max_turns:
+                            self.stop_reason = "max_turns"
+                            return "Coordinator reached the turn limit before exhausting its budget."
+                        progress, notice = request
+                        if last_progress != progress:
+                            last_progress = progress
+                            no_tool_nudges = 0
                     if no_tool_nudges >= 3 or turn == self.config.max_turns:
                         self.stop_reason = "stalled"
+                        if continuation:
+                            return "Coordinator stopped before exhausting its budget."
                         return "Coordinator did not issue a tool call after recovery."
                     no_tool_nudges += 1
                     self._emit_event("agent.continue", {
                         "agent": self.config.agent_label, "turn": turn,
-                        "reason": "missing_tool", "nudge": no_tool_nudges,
+                        "reason": "budget_remaining" if continuation else "missing_tool",
+                        "nudge": no_tool_nudges,
                     })
-                    hint = getattr(self.tools[completion], "continuation_hint", None)
-                    self.messages.append({
-                        "role": "user", "_internal": "completion_nudge",
-                        "content": hint() if hint else (
+                    if notice is None:
+                        hint = getattr(self.tools[completion], "continuation_hint", None)
+                        notice = hint() if hint else (
                             "No tool ran. Call the next research tool now. "
                             f"If work is complete, call {completion} alone."
-                        ),
+                        )
+                    self.messages.append({
+                        "role": "user", "_internal": "completion_nudge", "content": notice,
                     })
                     continue
                 if (
@@ -513,7 +534,8 @@ class Agent:
                 self.stop_reason = "finished"
                 return text
 
-            no_tool_nudges = 0
+            if not continuation:
+                no_tool_nudges = 0
 
             # A frontend control tool changes interaction state and must be the
             # only action in its response. Reject the entire batch rather than

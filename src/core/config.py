@@ -51,6 +51,10 @@ class AgentConfig(ProxyModel):
     premature_stop_nudges: bool = True
     # A trusted tool can own autonomous completion. Set by the orchestrator only.
     completion_tool: str | None = Field(default=None, exclude=True, repr=False)
+    # Return a progress counter and a prompt, or None to end the text turn.
+    text_continuation: Callable[[], tuple[int, str] | None] | None = Field(
+        default=None, exclude=True, repr=False
+    )
     require_complete_response: bool = Field(default=False, exclude=True, repr=False)
 
     # ── Experiment settings ──────────────────────────────────────────

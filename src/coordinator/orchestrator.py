@@ -277,6 +277,11 @@ class CoordinatorOrchestrator:
     async def run(self) -> str:
         """Run the coordinator."""
         from ..events.types import SESSION_START, SESSION_END
+        if self.config.jtr_fixed_cycles and not (
+            self.config.jtr_guardrails and self.config.jtr_text_completion
+            and self.config.provider == "claude-native" and self.config.max_cycles > 0
+        ):
+            raise ValueError("jtr_fixed_cycles requires guarded claude-native text completion and positive max_cycles")
         try:
             from ..core.agent import AgentStats
             AgentStats.reset()
@@ -405,9 +410,10 @@ class CoordinatorOrchestrator:
         exit_reason = "timeout" if emergency_timeout else "ok"
         if socket:
             guard = self.tree.guard
-            if guard.stop_protocol == "text-v1":
+            if guard.text_completion:
                 complete = (agent.stop_reason == "finished" and bool(result.strip())
                             and bool(guard.tips) and not guard.broken and not guard.live
+                            and (not guard.fixed_cycles or _completed_cycles(self.tree) == guard.cycle_limit)
                             and not self.tree.get_nodes_by_status("running"))
                 if complete:
                     guard.stop_reason = "text_end"
@@ -674,6 +680,7 @@ class CoordinatorOrchestrator:
             completion_tool=("FinishResearch" if self.config.jtr_guardrails
                              and not self.config.jtr_text_completion else None),
             require_complete_response=self.config.jtr_guardrails,
+            text_continuation=(self.tree.guard.cycle_continuation if self.config.jtr_fixed_cycles else None),
             auto_git=False,
             verbose=self.config.verbose,
             workspace_dir=self.config.workspace_dir,

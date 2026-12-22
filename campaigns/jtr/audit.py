@@ -54,7 +54,10 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
     if protocol is None:
         require(not finish and not stop, "Unversioned stop")
         return  # Pre-protocol sessions have no evidence of explicit completion.
-    if protocol == "text-v1":
+    if protocol in ("text-v1", "text-cycles-v1"):
+        if protocol == "text-cycles-v1":
+            require(_completed_cycles(tree) == baseline["cycle_limit"] > 0,
+                    "Text stop disagrees with cycle limit")
         require(not finish and len(stop) == 1, "Invalid text stop events")
         s = stop[0]
         outcome = events[s]["data"]
@@ -101,7 +104,7 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
     voluntary = {"directions_exhausted", "diminishing_returns"}
     if protocol == "explicit-v2":
         voluntary.add("objective_satisfied")
-    cycles = sum(n["status"] in ("done", "merged", "pruned", "failed", "needs_retry") for n in nodes)
+    cycles = _completed_cycles(tree)
     require(
         not any(n["status"] == "running" for n in nodes)
         and sorted(pending) == sorted(decision["pending"]) and decision["cycles"] == cycles
@@ -109,6 +112,12 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
              reason in voluntary and (protocol == "explicit-v2" or not pending)),
         "Stop disagrees with final frontier",
     )
+
+
+def _completed_cycles(tree: dict) -> int:
+    """Recompute the host's cycle count from the persisted frontier."""
+    return sum(n["status"] in ("done", "merged", "pruned", "failed", "needs_retry")
+               for k, n in tree["nodes"].items() if k != tree["root_id"])
 
 
 def audit(root: Path, job: str, graph: Path | None = None) -> int:

@@ -210,6 +210,17 @@ class Restricted(Tool):
                 return self.deny("Use a distinct node_id for each task")
         if name == "TreePrune" and run.tree.get_node(args.get("node_id")) is None:
             return self.deny("Unknown node_id. Check TreeView before pruning.")
+        if name == "TreePrune" and run.fixed_cycles:
+            # A single recursive prune can spend several cycles at once.
+            from .executor_run import _completed_cycles, _CYCLE_STATUSES
+
+            extra = sum(
+                n.id != run.tree.root_id and n.status not in _CYCLE_STATUSES
+                and any(p.id == args["node_id"] for p in run.tree.get_path_to_root(n.id))
+                for n in run.tree.get_all_nodes()
+            )
+            if _completed_cycles(run.tree) + extra > run.cycle_limit:
+                return self.deny("Pruning this subtree would exceed the cycle cap.")
         dispatch = name in ("RunExecutor", "ResumeExecutor", "RunExecutorParallel")
         if dispatch:
             run.begin_dispatch = True
@@ -392,6 +403,6 @@ def restrict(
         Restricted(t, run, attempt) for t in tools if t.name in allowed
     ]
     result.append(Evaluate(run, attempt) if attempt else Inspect(run))
-    if not attempt and run.stop_protocol != "text-v1":
+    if not attempt and not run.text_completion:
         result.append(FinishResearch(run))
     return result

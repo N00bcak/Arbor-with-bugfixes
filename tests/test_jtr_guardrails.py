@@ -743,8 +743,9 @@ def test_judge_disconnect_before_send(data):
             judge.record.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["stalled", "provider_error", "missing_stop", "max_turns"])
-def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, failure):
+@pytest.mark.parametrize("fixed", [False, True])
+@pytest.mark.parametrize("failure", ["stalled", "provider_error", "missing_stop", "max_turns", "truncated"])
+def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, failure, fixed):
     """Drive the real guarded orchestrator without a paid model or judge calls."""
     from arbor.coordinator.jtr import Campaign
 
@@ -754,10 +755,14 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
         async def create(self, **kwargs):
             if failure == "provider_error":
                 raise RuntimeError("Synthetic provider failure")
+            if failure == "truncated":
+                return LLMResponse([], "max_tokens")
             return LLMResponse([TextBlock("Now dispatching 2.6")], "end_turn")
 
     async def no_judge(self):
         self.tree.meta.update(baseline_score=1, trunk_score=1)
+        if fixed:
+            self.tips["prior"] = "fixture"
 
     async def unexpected_final(self):
         pytest.fail("Failed run requested a final judgement")
@@ -770,10 +775,15 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
     monkeypatch.setenv("JTR_JOB_END", str(int(time.time()) + 57600))
     monkeypatch.setattr(Campaign, "initialize", no_judge)
     monkeypatch.setattr(Campaign, "finalize", unexpected_final)
-    if failure in ("missing_stop", "max_turns"):
+    if failure == "missing_stop" or (failure == "max_turns" and not fixed):
         monkeypatch.setattr(Agent, "run", premature)
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
     conf.cwd, conf.task = str(setup), "Optimize"
+    if fixed:
+        conf.provider = "claude-native"
+        conf.jtr_text_completion = conf.jtr_fixed_cycles = True
+        if failure == "max_turns":
+            conf.max_turns = 1
     session = setup / ".arbor/sessions/run_01"
     conf.workspace_dir = str(session)
     bus = EventBus()
@@ -796,6 +806,7 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
 
 @pytest.mark.parametrize("budget_hints,pending", [
     (False, None), (True, None), (False, "responses"), (False, "claude"), (False, "text"),
+    (False, "fixed"),
 ])
 def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget_hints, pending):
     """Replay text after an accepted leaf through real agents, Git, synthetic judge and audit."""
@@ -808,15 +819,22 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
     conf.cwd, conf.workspace_dir, conf.task = str(setup), str(session), "Optimize"
     conf.max_cycles, conf.jtr_role_prompts = 1, True
-    text_mode = pending == "text"
+    fixed = pending == "fixed"
+    text_mode = pending == "text" or fixed
     conf.jtr_text_completion = text_mode
+    if fixed:
+        conf.provider = "claude-native"
+        conf.jtr_fixed_cycles = True
     if text_mode:
         from arbor.coordinator.prompts import build_coordinator_system_prompt
         prompt = build_coordinator_system_prompt(conf)
         assert "FinishResearch" not in prompt and "After at least one experiment" not in prompt
-        assert "Diminishing returns across recent experiments" in prompt
+        if fixed:
+            assert "Diminishing returns" not in prompt and "text-only report" in prompt
+        else:
+            assert "Diminishing returns across recent experiments" in prompt
     if pending:
-        conf.max_cycles = 20
+        conf.max_cycles = 2 if fixed else 20
     assert not conf.jtr_executor_budget_hints
     conf.jtr_executor_budget_hints = budget_hints
     conf.executor_max_turns = 4
@@ -839,6 +857,9 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         call("untested", "TreeAddNode", parent_id="1", hypothesis=idea.replace("adjust", "split")),
         call("again", "RunExecutor", node_id="1.2"),
     ] if pending else []
+    if fixed:
+        more.insert(0, message("I'm stopping here."))
+        more.append(call("last-review", "TreeView", format="constraints"))
     reason = "diminishing_returns" if pending else "cycle_limit"
     coordinator = iter([
         call("read", "Read", file_path="README.md"),
@@ -888,7 +909,7 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
                 text = item["content"][0]["text"]
                 return LLMResponse([TextBlock(text)], "end_turn",
                                    raw_content=[{"type": "text", "text": text}])
-            if pending in ("claude", "text") and item["type"] == "function_call":
+            if (pending == "claude" or text_mode) and item["type"] == "function_call":
                 from arbor.core.llm.base import ToolUseBlock
                 block = ToolUseBlock(item["call_id"], item["name"], json.loads(item["arguments"]))
                 return LLMResponse([block], "tool_use", raw_content=[vars(block)])
@@ -924,6 +945,16 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         if text_mode:
             assert not any(e["type"] == "guard.finish" for e in rows)
             history = list(map(json.loads, (session / ".coordinator/messages.jsonl").read_text().splitlines()))
+            if fixed:
+                assert orchestrator.tree.meta["stop_protocol"] == "text-cycles-v1"
+                assert [e["data"]["nudge"] for e in rows if e["type"] == "agent.continue"] == [1, 1]
+                assert history[-3]["content"][0]["name"] == "TreeView"
+                tree = json.loads((session / ".coordinator/idea_tree.json").read_text())
+                baseline, = [e["data"] for e in rows if e["type"] == "guard.baseline"]
+                for cap in (1, 3):
+                    with pytest.raises(ValueError, match="cycle limit"):
+                        check_stop(rows, dict(baseline, cycle_limit=cap), tree, session / ".coordinator/messages.jsonl")
+                return
             nudge, = [i for i, m in enumerate(history) if m.get("_internal") == "premature_stop_nudge"]
             assert history[nudge]["role"] == "user"
             assert history[nudge + 1]["content"][0]["name"] == "RunExecutor"

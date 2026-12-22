@@ -174,6 +174,34 @@ def test_error_and_stall(run):
     assert run.stop_reason is None
 
 
+def test_fixed_cycles_bound_stops_across_tools(run):
+    run.cycle_limit = 2
+    config = AgentConfig(cwd=str(run.root), auto_git=False, max_turns=7,
+                         text_continuation=run.cycle_continuation, llm_retry_attempts=1)
+    # Repeating work on an already counted node does not advance the budget.
+    replies = ["Finished", calls(("retry", "RunExecutor", {"node_id": "2.5"}), native=False),
+               "I'm stopping here.", "", "Done"]
+    agent = Agent(provider=Script(*replies), tools=[Dispatch(run)], system_prompt="Test", config=config)
+    asyncio.run(agent.run("Continue"))
+    assert agent.stop_reason == "stalled" and agent.total_turns == 5
+    prompts = [m["content"] for m in agent.messages if m.get("_internal") == "completion_nudge"]
+    assert len(prompts) == 3 and all("1/2" in p for p in prompts)
+
+
+def test_fixed_cycles_prune_respects_remaining_budget(run):
+    from arbor.coordinator.tools.jtr import Restricted
+    from arbor.coordinator.tools.tree_ops import TreePruneTool
+    from arbor.core.tools.base import ToolRejection
+
+    run.fixed_cycles, run.cycle_limit = True, 2
+    run.tree.add_node(Node("2.6", "2", depth=2))
+    prune = Restricted(TreePruneTool(cwd=str(run.root), tree=run.tree), run)
+    assert isinstance(asyncio.run(prune.execute(node_id="2", reason="Rejected")), ToolRejection)
+    assert run.tree.get_node("2.6").status == "pending"
+    assert not isinstance(asyncio.run(prune.execute(node_id="2.6", reason="Rejected")), ToolRejection)
+    assert run.cycle_continuation() is None
+
+
 @pytest.mark.parametrize("changes", [
     {"arguments": "{"}, {"arguments": "[]"}, {"arguments": None},
     {"arguments": ""}, {"arguments": "null"}, {"status": "incomplete"},

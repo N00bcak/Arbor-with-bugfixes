@@ -81,11 +81,29 @@ class Campaign:
         self.calls: list[int] = []
         self.broken = False
         self.stop_reason: str | None = None
-        self.stop_protocol = "text-v1" if config.jtr_text_completion else "explicit-v2"
+        self.text_completion = config.jtr_text_completion
+        self.fixed_cycles = config.jtr_fixed_cycles
+        self.stop_protocol = "text-v1" if self.text_completion else "explicit-v2"
+        if self.fixed_cycles:
+            self.stop_protocol = "text-cycles-v1"
         self.cycle_limit = config.max_cycles
         self.role_prompts = config.jtr_role_prompts
         self.executor_budget_hints = config.jtr_executor_budget_hints
         self.parallel = min(config.budget_policy.max_parallel_executors or 4, 4)
+
+    def cycle_continuation(self) -> tuple[int, str] | None:
+        """Only the live tree determines whether to continue a text-only turn."""
+        from .tools.executor_run import _completed_cycles
+
+        used = _completed_cycles(self.tree)
+        if (used >= self.cycle_limit or self.broken or self.live
+                or self.tree.get_nodes_by_status("running")):
+            return None  # The orchestrator independently checks terminal validity.
+        return used, (
+            f"Arbor has counted {used}/{self.cycle_limit} cycles. "
+            "Continue the research loop with a tool call. "
+            "Use TreeView to review the frontier if needed."
+        )
 
     def event(self, name: str, **data: Any) -> None:
         """Persist the authority decision separately from model-supplied text."""
