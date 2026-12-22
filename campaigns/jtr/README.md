@@ -186,7 +186,7 @@ it and join by call number before comparing scores.
 ## Timing for the replacement campaign
 
 The guarded JTR config enables `jtr_exclude_failed_waits` (Python 3.11+).
-The 2,400-second executor and 45,360-second coordinator search limits
+The 172,800-second executor and 45,360-second coordinator search limits
 charge successful inference, tools, evaluation and other work. The 50,400
 second total includes the original 5,040-second finalization reserve.
 A pending response may finish across the cutoff. A late success is charged
@@ -249,3 +249,53 @@ criteria and text handling. The `text-v1` audit requires a nonempty terminal
 Claude reply, a completed experiment and no active work. A progress message
 can still be mistaken for completion. Inspect the final public response
 and pending frontier before interpreting a short run as a voluntary stop.
+
+### Fixed-cycle native Claude trial
+
+Add `jtr_fixed_cycles: true` to the guarded `claude-native` text trial with
+positive `max_cycles`. This selects `text-cycles-v1`. Before the cap, a
+text-only turn receives a request to continue based on the live tree.
+Three such prompts are allowed at each cycle count. A fourth stop at
+the same count fails as stalled, even with intervening read-only tools.
+At the cap, Claude may still review and promote before a nonempty text
+report. The host and audit both require an exact count for normal completion.
+
+Arbor counts non-root done, merged, pruned, failed and needs_retry nodes.
+A recursive prune that would exceed the cap is rejected. This policy
+cannot guarantee a particular number of successful experiments or hours
+of work. The existing turn limit, timeouts, finalization reserve and
+failure handling still apply.
+
+### Default CPU placement on NUS
+
+Both `run.sbatch` and `opus.sbatch` default to `JTR_PIN_JUDGE=1` for
+single-node Landlock jobs. Request at least two physical cores.
+For native Opus High export `ARBOR_SOURCE` (checkout with a sibling
+`revision` file) and `CLAUDE_CONFIG_DIR` before submitting `opus.sbatch`.
+Fixed-cycle stopping remains separate and requires `JTR_FIXED_CYCLES=1`. Use the same host for comparison jobs. The server
+pins its children to one hardware thread. The Landlock launcher and proxy
+exclude every allocated thread on that physical core. Check the masks
+printed at startup. Set `JTR_PIN_JUDGE=0` only for an unpinned control. An invalid setting, insufficient
+cores, missing topology or failed affinity change stops startup.
+
+NUS denied exclusive allocation on the normal partition. Selecting a host
+does not reserve the full machine. Other jobs can still share caches,
+memory bandwidth and power limits. Check repeatability with an identical
+saved policy before interpreting small differences. Placement leaves
+scoring, judge calls and promotion criteria unchanged.
+
+### Private dev timing records
+
+The NUS Landlock dev20-repeat judge automatically saves each successful
+call as `logs/judge_<job>.timings/<call>.json` for the known evaluator
+SHA-256 in `eval_server.TIMED_DEV`. Other evaluator versions, held-out
+protocols and smoke commands are excluded. The private directory stays
+outside the agent mounts. Join to the ledger by job, call, policy SHA-256
+and evaluator SHA-256. Never expose this directory to agents.
+
+`phases.timing[query].durations_us` contains the original BinaryA,
+CandidateA, CandidateB and BinaryB samples. Both phases retain
+`matches_original`. Check correctness before comparing medians. A query
+with no built plan has no timing samples. Missing records for successful
+calls indicate incomplete diagnostics. Check the server error log.
+No extra benchmark calls or score adjustments are made.

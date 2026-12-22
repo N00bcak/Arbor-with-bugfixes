@@ -22,7 +22,14 @@ test ! -e "$ROOT/task_repo/.arbor"
 test -z "$(git -C "$SOURCE" status --porcelain)"
 git -C "$SOURCE" rev-parse HEAD
 case "${JTR_ISOLATION:-bubblewrap}" in
-  landlock) export JTR_ISOLATION=landlock ;;
+  landlock)
+    export JTR_ISOLATION=landlock
+    export JTR_PIN_JUDGE="${JTR_PIN_JUDGE-1}"
+    case "$JTR_PIN_JUDGE" in
+      0|1) echo "JTR_PIN_JUDGE=$JTR_PIN_JUDGE" ;;
+      *) echo 'Expected JTR_PIN_JUDGE=0 or 1' >&2; exit 1 ;;
+    esac
+    ;;
   bubblewrap) command -v bwrap ;;
   *) echo 'Unrecognized isolation backend' >&2; exit 1 ;;
 esac

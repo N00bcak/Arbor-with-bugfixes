@@ -945,4 +945,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if os.getenv("JTR_PIN_JUDGE", "0") != "0":
+        from cpu_placement import pin_process
+        pin_process(judge=False)
     main()

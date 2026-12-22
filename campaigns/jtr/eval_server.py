@@ -10,10 +10,13 @@ from pathlib import Path
 import signal
 import socketserver
 import subprocess
+import sys
 import tempfile
 import time
 
 POLICY = "2phase_nsa/binary_plan/rewrite_policy.py"
+# Only the verified dev20 wrapper has this run_engine contract.
+TIMED_DEV = "4fc610fbe32a30fdb5f1e1f7cc35a1f586044f39404e47ab9b8187e1a4c21b6c"
 BASE = "03dc2f05b0f511d02e4a426e33af56e269a96f1d"
 ROLES = {
     ("baseline", "dev"),
@@ -25,7 +28,7 @@ ROLES = {
 }
 
 
-def run(argv: list[str], timeout: float, directory: Path) -> tuple[int, str]:
+def run(argv: list[str], timeout: float, directory: Path, *, pass_fds=()) -> tuple[int, str]:
     """Run without credentials and kill the process group on timeout."""
     with tempfile.TemporaryFile() as stdout:
         proc = subprocess.Popen(
@@ -36,6 +39,7 @@ def run(argv: list[str], timeout: float, directory: Path) -> tuple[int, str]:
             stdout=stdout,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            pass_fds=pass_fds,
         )
         try:
             rc = proc.wait(timeout=timeout)
@@ -124,7 +128,7 @@ def read_policy(snapshot: Path) -> bytes:
     return target.read_bytes()
 
 
-def confined(role, snapshot, extra, command, timeout):
+def confined(role, snapshot, extra, command, timeout, *, pass_fds=()):
     """Launch the trusted NUS wrapper with private temporary storage."""
     with tempfile.TemporaryDirectory() as private:
         return run(
@@ -140,23 +144,30 @@ def confined(role, snapshot, extra, command, timeout):
             ],
             timeout,
             snapshot,
+            pass_fds=pass_fds,
         )
 
 
-def evaluate(script: Path, snapshot: Path, budget: float) -> tuple[int, str]:
+def evaluate(script: Path, snapshot: Path, budget: float, *, timing_fd=None) -> tuple[int, str]:
     """Hide the service, other split, task Git state and ledger from judge subprocesses."""
     if os.getenv("JTR_ISOLATION") == "landlock":
+        capture = []
+        if timing_fd is not None:
+            wrapper = Path(__file__).with_name("capture_timings.py").read_text()
+            capture = ["-c", wrapper, str(timing_fd)]
         return confined(
             "judge",
             snapshot,
             script.parent,
             [
                 "/usr/bin/python3",
+                *capture,
                 str(script.resolve()),
                 "--repo",
                 str(snapshot.resolve()),
             ],
             budget,
+            pass_fds=() if timing_fd is None else (timing_fd,),
         )
     argv = sandbox() + [
         "--ro-bind",
@@ -221,6 +232,34 @@ class Judge:
         self.ledger.touch(exist_ok=False)
         self.patches = self.ledger.with_suffix(".patches")
         self.patches.mkdir()
+
+        self.capture = (self.repeat and self.sums["dev"] == TIMED_DEV
+                        and os.getenv("JTR_ISOLATION") == "landlock")
+        if self.capture:
+            self.timings = self.ledger.with_suffix(".timings")
+            self.timings.mkdir(mode=0o700)
+
+    def measure(self, script, snapshot, budget, split, sha):
+        if not self.capture:
+            return evaluate(script, snapshot, budget)
+        # Anonymous FD, never a writable path into logs. No retries on telemetry errors.
+        with tempfile.TemporaryFile() as stream:
+            status, output = evaluate(script, snapshot, budget, timing_fd=stream.fileno())
+            if status == 200:
+                try:
+                    stream.seek(0)
+                    phases = json.loads(stream.read(1024 * 1024))
+                    result = json.loads(output.strip().splitlines()[-1])
+                    if len(phases.get("timing", {})) != result["measured"]:
+                        raise ValueError("Incomplete timing capture")
+                    row = dict(call=self.calls, policy_sha256=sha, evaluator=self.sums[split],
+                               split=split, score=result["score"], phases=phases)
+                    with (self.timings / f"{self.calls}.json").open("x") as out:
+                        json.dump(row, out, allow_nan=False)
+                except (OSError, ValueError, KeyError, AttributeError, IndexError, TypeError) as exc:
+                    print(f"Timing capture failed for call {self.calls}: {type(exc).__name__}",
+                          file=sys.stderr, flush=True)
+            return status, output
 
     def record(self, event: str, **values: object) -> None:
         """Persist events before replying."""
@@ -314,7 +353,7 @@ class Judge:
                 script = self.scripts[split]
                 if hashlib.sha256(script.read_bytes()).hexdigest() != self.sums[split]:
                     raise RuntimeError("Judge changed")
-                status, output = evaluate(script, snapshot, budget)
+                status, output = self.measure(script, snapshot, budget, split, sha)
                 if status == 200:
                     payload = json.loads(output.strip().splitlines()[-1])
                     if self.repeat and payload.get("total") != 20:
@@ -372,6 +411,9 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 if __name__ == "__main__":
+    if os.getenv("JTR_PIN_JUDGE", "0") != "0":
+        from cpu_placement import pin_process
+        pin_process(judge=True)
     os.umask(0o077)
     address = Path(os.environ["ARBOR_JTR_SOCKET"])
     if (
