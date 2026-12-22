@@ -918,7 +918,10 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         assert not any(e["type"] == "idea.pruned" for e in rows)
         if text_mode:
             assert not any(e["type"] == "guard.finish" for e in rows)
-            assert any(e["type"] == "agent.continue" for e in rows)
+            history = list(map(json.loads, (session / ".coordinator/messages.jsonl").read_text().splitlines()))
+            nudge, = [i for i, m in enumerate(history) if m.get("_internal") == "premature_stop_nudge"]
+            assert history[nudge]["role"] == "user"
+            assert history[nudge + 1]["content"][0]["name"] == "RunExecutor"
             assert orchestrator.tree.meta["stop_protocol"] == "text-v1"
             transcript = session / ".coordinator/messages.jsonl"
             transcript.write_text('{"role":"assistant","content":[{"type":"text","text":""}]}\n')
