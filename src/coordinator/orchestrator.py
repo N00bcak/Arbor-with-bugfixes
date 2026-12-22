@@ -405,9 +405,15 @@ class CoordinatorOrchestrator:
         exit_reason = "timeout" if emergency_timeout else "ok"
         if socket:
             guard = self.tree.guard
-            if not emergency_timeout and not (
-                agent.stop_reason == "finalized" and guard.stop_reason
-            ):
+            if guard.stop_protocol == "text-v1":
+                complete = (agent.stop_reason == "finished" and bool(result.strip())
+                            and bool(guard.tips) and not guard.broken and not guard.live
+                            and not self.tree.get_nodes_by_status("running"))
+                if complete:
+                    guard.stop_reason = "text_end"
+            else:
+                complete = agent.stop_reason == "finalized" and guard.stop_reason
+            if not emergency_timeout and not complete:
                 exit_reason = agent.stop_reason or "missing_stop"
                 if exit_reason in ("ok", "finalized", "finished"):
                     exit_reason = "missing_stop"
@@ -665,7 +671,9 @@ class CoordinatorOrchestrator:
             cwd=self.config.cwd,
             max_turns=self.config.max_turns,
             max_tool_concurrency=5,
-            completion_tool="FinishResearch" if self.config.jtr_guardrails else None,
+            completion_tool=("FinishResearch" if self.config.jtr_guardrails
+                             and not self.config.jtr_text_completion else None),
+            require_complete_response=self.config.jtr_guardrails,
             auto_git=False,
             verbose=self.config.verbose,
             workspace_dir=self.config.workspace_dir,

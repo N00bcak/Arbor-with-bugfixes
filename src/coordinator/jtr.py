@@ -81,6 +81,7 @@ class Campaign:
         self.calls: list[int] = []
         self.broken = False
         self.stop_reason: str | None = None
+        self.stop_protocol = "text-v1" if config.jtr_text_completion else "explicit-v2"
         self.cycle_limit = config.max_cycles
         self.role_prompts = config.jtr_role_prompts
         self.executor_budget_hints = config.jtr_executor_budget_hints
@@ -258,7 +259,7 @@ class Campaign:
         if self.role_prompts:
             self.tree.meta["score_unit"] = "points"
         self.tree.meta.update(
-            stop_protocol="explicit-v2",
+            stop_protocol=self.stop_protocol,
             comparison_split=self.comparison,
             baseline_score=self.dev.score,
             trunk_score=self.dev.score,
@@ -271,7 +272,7 @@ class Campaign:
         self.tree.save()
         self.event(
             "baseline",
-            stop_protocol="explicit-v2",
+            stop_protocol=self.stop_protocol,
             cycle_limit=self.cycle_limit,
             role_prompts=self.role_prompts,
             executor_budget_hints=self.executor_budget_hints,

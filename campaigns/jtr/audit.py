@@ -54,6 +54,26 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
     if protocol is None:
         require(not finish and not stop, "Unversioned stop")
         return  # Pre-protocol sessions have no evidence of explicit completion.
+    if protocol == "text-v1":
+        require(not finish and len(stop) == 1, "Invalid text stop events")
+        s = stop[0]
+        outcome = events[s]["data"]
+        require(outcome["exit_reason"] == "ok" and outcome["reason"] == "text_end"
+                and outcome["turns"] == events[-1]["data"]["turns"]
+                and any(e["type"] == "guard.tip" for e in events[:s])
+                and not any(e["type"] in ("executor.start", "guard.start", "guard.promotion",
+                                          "guard.tip", "tool.start") for e in events[s:])
+                and not any(e["type"] == "guard.final" for e in events[:s])
+                and any(e["type"] == "guard.final" for e in events[s:])
+                and all(n["status"] != "running" for n in tree["nodes"].values()),
+                "Inconsistent text stop")
+        with transcript.open(encoding="utf-8") as stream:
+            tail = deque(map(json.loads, stream), maxlen=1)
+        require(bool(tail) and tail[0]["role"] == "assistant"
+                and isinstance(tail[0]["content"], list) and bool(tail[0]["content"])
+                and all(b["type"] == "text" and b["text"].strip() for b in tail[0]["content"]),
+                "Missing terminal Claude text")
+        return
     require(protocol in ("explicit-v1", "explicit-v2") and len(finish) == len(stop) == 1,
             "Missing or duplicate stop decision")
     f, s = finish[0], stop[0]

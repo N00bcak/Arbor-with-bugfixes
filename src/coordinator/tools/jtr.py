@@ -381,6 +381,6 @@ def restrict(
         Restricted(t, run, attempt) for t in tools if t.name in allowed
     ]
     result.append(Evaluate(run, attempt) if attempt else Inspect(run))
-    if not attempt:
+    if not attempt and run.stop_protocol != "text-v1":
         result.append(FinishResearch(run))
     return result

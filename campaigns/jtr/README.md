@@ -239,3 +239,13 @@ The executor budget event includes time spent finishing the receipt.
 Use the timestamps of `guard.drain` and the matching `guard.receipt` to
 identify that interval. It counts toward elapsed research time. Provider
 failure credits and the Slurm deadline are unchanged.
+
+## Native Claude text completion trial
+
+For native Claude, set `jtr_text_completion: true` and
+`jtr_executor_budget_hints: false` with the guarded role prompts. This
+removes the explicit finish tool and uses Arbor's original stopping
+criteria and text handling. The `text-v1` audit requires a nonempty terminal
+Claude reply, a completed experiment and no active work. A progress message
+can still be mistaken for completion. Inspect the final public response
+and pending frontier before interpreting a short run as a voluntary stop.

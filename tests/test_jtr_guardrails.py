@@ -790,7 +790,7 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
 
 
 @pytest.mark.parametrize("budget_hints,pending", [
-    (False, None), (True, None), (False, "responses"), (False, "claude"),
+    (False, None), (True, None), (False, "responses"), (False, "claude"), (False, "text"),
 ])
 def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget_hints, pending):
     """Replay text after an accepted leaf through real agents, Git, synthetic judge and audit."""
@@ -803,6 +803,13 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
     conf.cwd, conf.workspace_dir, conf.task = str(setup), str(session), "Optimize"
     conf.max_cycles, conf.jtr_role_prompts = 1, True
+    text_mode = pending == "text"
+    conf.jtr_text_completion = text_mode
+    if text_mode:
+        from arbor.coordinator.prompts import build_coordinator_system_prompt
+        prompt = build_coordinator_system_prompt(conf)
+        assert "FinishResearch" not in prompt and "After at least one experiment" not in prompt
+        assert "Diminishing returns across recent experiments" in prompt
     if pending:
         conf.max_cycles = 20
     assert not conf.jtr_executor_budget_hints
@@ -834,9 +841,10 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         call("load", "LoadSkill", skill_name="idea_drafting"),
         call("strategy", "TreeAddNode", parent_id="ROOT", hypothesis=idea),
         call("leaf", "TreeAddNode", parent_id="1", hypothesis=idea),
-        message("Now dispatching 1.1."),
+        message("I will dispatch it next." if text_mode else "Now dispatching 1.1."),
         call("dispatch", "RunExecutor", node_id="1.1"),
         *more,
+        message("The measurements fell below baseline.") if text_mode else
         call("finish", "FinishResearch", reason=reason, summary="Measured policies fell below baseline."),
     ])
     actions = [
@@ -867,8 +875,15 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
                 last = kwargs["messages"][-1]
                 if last.get("_internal") == "turn_notice":
                     hints.append(last["content"])
-            item = next(coordinator if "FinishResearch" in tools else executor)
-            if pending == "claude" and item["type"] == "function_call":
+            if text_mode:
+                assert "FinishResearch" not in tools
+            item = next(coordinator if "RunExecutor" in tools else executor)
+            if text_mode and item["type"] == "message":
+                from arbor.core.llm.base import TextBlock
+                text = item["content"][0]["text"]
+                return LLMResponse([TextBlock(text)], "end_turn",
+                                   raw_content=[{"type": "text", "text": text}])
+            if pending in ("claude", "text") and item["type"] == "function_call":
                 from arbor.core.llm.base import ToolUseBlock
                 block = ToolUseBlock(item["call_id"], item["name"], json.loads(item["arguments"]))
                 return LLMResponse([block], "tool_use", raw_content=[vars(block)])
@@ -901,6 +916,15 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         leaf = orchestrator.tree.get_node("1.3")
         assert leaf.status == "pending" and leaf.score is None
         assert not any(e["type"] == "idea.pruned" for e in rows)
+        if text_mode:
+            assert not any(e["type"] == "guard.finish" for e in rows)
+            assert any(e["type"] == "agent.continue" for e in rows)
+            assert orchestrator.tree.meta["stop_protocol"] == "text-v1"
+            transcript = session / ".coordinator/messages.jsonl"
+            transcript.write_text('{"role":"assistant","content":[{"type":"text","text":""}]}\n')
+            with pytest.raises(ValueError, match="Missing terminal Claude text"):
+                audit(tmp_path, "101")
+            return
         finish, = [e["data"] for e in rows if e["type"] == "guard.finish"]
         assert finish == {"reason": reason, "pending": ["1.3"], "cycles": 2}
         tree = json.loads((session / ".coordinator/idea_tree.json").read_text())

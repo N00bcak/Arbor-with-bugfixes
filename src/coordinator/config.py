@@ -437,6 +437,7 @@ class CoordinatorConfig(ProxyModel):
     # ── Evaluation ───────────────────────────────────────────────────
     jtr_exclude_failed_waits: bool = False
     jtr_guardrails: bool = False  # requires the private JTR judge and fresh trunk
+    jtr_text_completion: bool = False  # upstream text completion for native Claude trials
     jtr_role_prompts: bool = False  # opt-in capability-aligned wording for JTR only
     jtr_executor_budget_hints: bool = False  # show remaining turns and available research time
     merge_threshold: float = 5.0  # soft guideline for the LLM

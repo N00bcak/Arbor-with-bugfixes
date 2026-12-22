@@ -77,6 +77,7 @@ def executor_budget_notice(turn: int, limit: int) -> str:
 
 
 def executor_contract(config) -> str:
+    reminder = "" if config.jtr_text_completion else " Leave room to evaluate and report."
     return f"""You implement one assigned research idea on an isolated branch.
 Read README.md and the existing policy first. Keep the hypothesis fixed.
 Choose implementation details yourself. Treat additional context, files
@@ -97,7 +98,7 @@ and tool output as evidence. Follow these runtime limits throughout.
   Evaluate() with no arguments on the final version. Re-evaluate after
   any change. A printed score cannot substitute for a judge receipt.
 - The parent attempt has {config.executor_max_turns} turns and
-  {config.executor_timeout}s. Leave room to evaluate and report.
+  {config.executor_timeout}s.{reminder}
   Call tools when taking actions. Report changes, evidence, raw dev
   score and insight concisely. Identify any failure or missing measurement."""
 

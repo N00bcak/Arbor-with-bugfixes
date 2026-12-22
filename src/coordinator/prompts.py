@@ -334,6 +334,16 @@ def _arbor_cycle_protocol_section(config: CoordinatorConfig) -> str:
             from .jtr_prompts import IDEATE
             ideate_body = IDEATE
         check = ("repeat evaluation on the same 20 development queries" if os.getenv("JTR_PROTOCOL")=="dev20-repeat" else "held-out evaluation")
+        finish = """## When to Stop
+- All directions explored and pruned/merged
+- Diminishing returns across recent experiments
+- No promising ideas remaining""" if config.jtr_text_completion else """### Finish
+Every response must call a tool. Text alone never ends the search.
+After at least one experiment, call FinishResearch alone with a brief
+summary explaining why you are stopping. Use cycle_limit at the cap,
+or diminishing_returns, directions_exhausted or objective_satisfied
+for an earlier decision. Untried ideas can remain pending. Prune only
+when the evidence warrants it."""
         return f"""# Arbor Cycle Research Protocol
 
 ## Step 0: INIT
@@ -371,13 +381,7 @@ Arbor updates trunk and metadata. Combine complementary ideas by
 proposing a new leaf on the updated trunk. Prune falsified directions
 with a reason, then return to OBSERVE.
 
-### Finish
-Every response must call a tool. Text alone never ends the search.
-After at least one experiment, call FinishResearch alone with a brief
-summary explaining why you are stopping. Use cycle_limit at the cap,
-or diminishing_returns, directions_exhausted or objective_satisfied
-for an earlier decision. Untried ideas can remain pending. Prune only
-when the evidence warrants it.
+{finish}
 Arbor runs the final test automatically."""
 
     return f"""\
