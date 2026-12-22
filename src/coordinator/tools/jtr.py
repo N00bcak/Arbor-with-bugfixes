@@ -223,8 +223,19 @@ class Restricted(Tool):
         if run.role_prompts and name == "LoadSkill":
             from ..jtr_prompts import skill_instructions
             result = skill_instructions(result)
-        if name == "TreeView" and args.get("format") == "constraints":
-            run.phase = "constraints"
+        if name == "TreeView":
+            from .executor_run import _completed_cycles
+
+            if args.get("format") == "constraints":
+                run.phase = "constraints"
+            if not result.startswith("Error:"):
+                used = _completed_cycles(run.tree)
+                remaining = max(0, run.cycle_limit - used)
+                result = (
+                    f"Cycles used: {used}/{run.cycle_limit}. Remaining: {remaining}. "
+                    "Total nodes include ROOT and pending nodes, which consume no cycles.\n"
+                    + result
+                )
         if (
             name == "LoadSkill"
             and args.get("skill_name") == "idea_drafting"

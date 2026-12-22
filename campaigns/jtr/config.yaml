@@ -8,7 +8,6 @@ llm:
 max_cycles: 20
 max_tree_depth: 2
 executor_max_turns: 50
-max_retries: 1
 jtr_guardrails: true
 jtr_exclude_failed_waits: true
 merge_threshold: 5.0
@@ -27,7 +26,6 @@ budget_policy:
   max_parallel_executors: 2
 
 timeout:
-  executor: 2400
   run_training_max: 900
 
 search:

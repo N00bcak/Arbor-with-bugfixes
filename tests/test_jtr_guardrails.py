@@ -89,6 +89,8 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
     judge = Judge(tmp_path, "101", git(repo, "rev-parse", "HEAD"))
     conf = resolve_config(yaml_path=str(CONFIG), role="coordinator")
     conf.jtr_role_prompts = role_prompts
+    assert conf.max_retries == 3
+    assert conf.executor_timeout == 172_800
     conf.cwd = str(repo)
     session = repo / ".arbor/sessions/run_01"
     conf.workspace_dir = str(session)
@@ -229,7 +231,8 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
             )
         add = tools["TreeAddNode"].execute
         assert (await add(parent_id="ROOT", hypothesis=hypothesis)).startswith("Error")
-        await tools["TreeView"].execute(format="constraints")
+        view = tools["TreeView"].execute
+        assert (await view(format="constraints")).startswith("Cycles used: 0/20. Remaining: 20.")
         skill = await tools["LoadSkill"].execute(skill_name="idea_drafting")
         assert "First-Principles Probe" in skill and "Pre-Submission Self-Check" in skill
         assert ("in your reasoning trace" in " ".join(skill.split())) != role_prompts
@@ -279,6 +282,7 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         assert (await add(parent_id="ROOT", hypothesis=hypothesis)).startswith("Error")
         tree = orchestrator.tree
         assert tree.get_node("1.2").status == "needs_retry"
+        assert (await view()).startswith("Cycles used: 2/20. Remaining: 18.")
         assert (
             await tools["ResumeExecutor"].execute(node_id="1.2", extra_turns=10000)
         ).startswith("Error")
@@ -331,6 +335,7 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         assert tree.get_node("1").insight
         await tools["TreePrune"].execute(node_id="1.2", reason="Below threshold")
         assert tree.get_node("1.2").status == "pruned"
+        assert (await view(format="pending")).startswith("Cycles used: 2/20. Remaining: 18.")
         response, = await agent._execute_tools([
             ToolCall("finish", "FinishResearch",
                      {"reason": "directions_exhausted", "summary": "Finished"})
@@ -377,7 +382,7 @@ def test_campaign(tmp_path, setup, monkeypatch, repeat, late, role_prompts):
         role_prompts
     ]
     assert budgets[-1]["limit_seconds"] == 45360
-    assert sum(b["limit_seconds"] == 2400 for b in budgets) == 3
+    assert sum(b["limit_seconds"] == 172_800 for b in budgets) == 3
     assert all(b["elapsed_seconds"] == b["charged_seconds"] for b in budgets)
     assert [
         e["type"]
