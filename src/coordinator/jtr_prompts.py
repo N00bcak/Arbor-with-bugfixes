@@ -53,7 +53,7 @@ Executors call Evaluate for measurements. Never ask them to commit or run a judg
 Each node allows {config.max_retries} retries after its initial dispatch.
 ResumeExecutor continues its saved branch. A fresh retry starts at trunk.
 
-The campaign allows {config.max_cycles} cycles with a total research budget
+{"The campaign has a total research budget" if config.jtr_time_only else f"The campaign allows {config.max_cycles} cycles with a total research budget"}
 of {config.time_budget if config.time_budget is not None else "unlimited"} seconds including finalization.
 Count non-root nodes in
 done, merged, pruned, failed or needs_retry state once each, including

@@ -67,6 +67,7 @@ class Clock:
         self.root = Lane("coordinator", now())
         self.lanes = []
         self.timers = {}
+        self.cooperative = False
 
     def credit(self, lane, start, end):
         if lane is self.root:
@@ -81,7 +82,7 @@ class Clock:
                 continue
             workers = live if lane is self.root and live else [lane]
             deadline = self.hard_end
-            if any(w.pending is None for w in workers):
+            if not (self.cooperative and lane is self.root) and any(w.pending is None for w in workers):
                 deadline = min(deadline, start + limit + self.credit(lane, start, end))
             timer.reschedule(deadline)
 
@@ -105,6 +106,8 @@ class Clock:
                 end = now()
                 credit = self.credit(lane, start, end)
                 cutoff = "cancelled" if cancelled else None
+                if self.cooperative and lane is self.root and not cancelled and end - start - credit >= limit:
+                    cutoff = "research_limit"
                 if timer.expired():
                     cutoff = "allocation_cutoff" if timer.when() == self.hard_end else "research_limit"
                 self.event(
@@ -118,12 +121,24 @@ class Clock:
                 )
 
 
-async def research_run(run, prompt, limit, reserve, event):
+def research_limit_reached() -> bool:
+    """Stop taking new actions at the charged deadline. Drain admitted tools."""
+    clock = _current.get()
+    if clock is not None and clock.cooperative:
+        for lane, start, limit in clock.timers.values():
+            if lane is clock.root:
+                end = now()
+                return end - start - clock.credit(lane, start, end) >= limit
+    return False
+
+
+async def research_run(run, prompt, limit, reserve, event, *, cooperative=False):
     # Leave room for finalization before the batch script's five-minute warning.
     hard_end = now() + int(os.environ["JTR_JOB_END"]) - time.time() - 300 - reserve
     if hard_end <= now():
         raise asyncio.TimeoutError
     clock = Clock(event, hard_end)
+    clock.cooperative = cooperative
     token = _current.set(clock)
     try:
         return await clock.run(run, prompt, limit)

@@ -79,7 +79,8 @@ class ConvergenceDetector:
             intervention_text = detector.format_intervention(signal)
     """
 
-    def __init__(self, tree: IdeaTree, config: ConvergenceConfig):
+    def __init__(self, tree: IdeaTree, config: ConvergenceConfig, *, external_stop: bool = False):
+        self.external_stop = external_stop
         self._tree = tree
         self._config = config
         self._state = ConvergenceState()
@@ -110,7 +111,7 @@ class ConvergenceDetector:
 
         # Determine escalation level
         n = self._state.consecutive_non_improving
-        if self._config.stop_after is not None and n >= self._config.stop_after:
+        if not self.external_stop and self._config.stop_after is not None and n >= self._config.stop_after:
             level: Literal["warn", "paradigm_shift", "stop"] = "stop"
         elif n >= self._config.force_after:
             level = "paradigm_shift"
@@ -293,8 +294,7 @@ class ConvergenceDetector:
                 "MANDATORY: Next idea must use a different approach family",
                 f"Do NOT expand these exhausted parents: {exhausted}",
                 "Try: different model architecture, different methodology, or ensemble",
-                "If no promising new directions exist, proceed to finalization",
-            ]
+            ] + ([] if self.external_stop else ["If no promising new directions exist, proceed to finalization"])
         else:  # stop
             return [
                 "Ensemble the best diverse candidates if not already done",

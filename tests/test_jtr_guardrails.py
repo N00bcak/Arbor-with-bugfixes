@@ -806,7 +806,7 @@ def test_failed_coordinator_cannot_report_success(tmp_path, setup, monkeypatch, 
 
 @pytest.mark.parametrize("budget_hints,pending", [
     (False, None), (True, None), (False, "responses"), (False, "claude"), (False, "text"),
-    (False, "fixed"),
+    (False, "fixed"), (False, "timed"), (False, "active"),
 ])
 def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget_hints, pending):
     """Replay text after an accepted leaf through real agents, Git, synthetic judge and audit."""
@@ -820,7 +820,16 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
     conf.cwd, conf.workspace_dir, conf.task = str(setup), str(session), "Optimize"
     conf.max_cycles, conf.jtr_role_prompts = 1, True
     fixed = pending == "fixed"
-    text_mode = pending == "text" or fixed
+    timed = pending in ("timed", "active")
+    if timed:
+        from arbor.core import research_time
+        real_now = research_time.now
+        offset = [0]
+        monkeypatch.setattr(research_time, "now", lambda: real_now() + offset[0])
+        conf.provider = "claude-native"
+        conf.jtr_time_only = True
+        conf.max_cycles = 0
+    text_mode = pending == "text" or fixed or timed
     conf.jtr_text_completion = text_mode
     if fixed:
         conf.provider = "claude-native"
@@ -829,11 +838,16 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         from arbor.coordinator.prompts import build_coordinator_system_prompt
         prompt = build_coordinator_system_prompt(conf)
         assert "FinishResearch" not in prompt and "After at least one experiment" not in prompt
-        if fixed:
+        if timed:
+            for phrase in ("When to Stop", "stop when done", "exhaust promising", "0 cycles", "Diminishing returns"):
+                assert phrase not in prompt
+        elif fixed:
             assert "Diminishing returns" not in prompt and "text-only report" in prompt
+            assert "stop when done" not in prompt and "every response must call a tool" in prompt
+            assert "exhaust promising directions" not in prompt
         else:
             assert "Diminishing returns across recent experiments" in prompt
-    if pending:
+    if pending and not timed:
         conf.max_cycles = 2 if fixed else 20
     assert not conf.jtr_executor_budget_hints
     conf.jtr_executor_budget_hints = budget_hints
@@ -857,7 +871,7 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
         call("untested", "TreeAddNode", parent_id="1", hypothesis=idea.replace("adjust", "split")),
         call("again", "RunExecutor", node_id="1.2"),
     ] if pending else []
-    if fixed:
+    if fixed or timed:
         more.insert(0, message("I'm stopping here."))
         more.append(call("last-review", "TreeView", format="constraints"))
     reason = "diminishing_returns" if pending else "cycle_limit"
@@ -907,6 +921,10 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
             if text_mode and item["type"] == "message":
                 from arbor.core.llm.base import TextBlock
                 text = item["content"][0]["text"]
+                if (pending == "timed" and text.startswith("The measurements")) or (
+                    pending == "active" and text == "Score 999" and judge.calls == 4
+                ):
+                    offset[0] = 45361
                 return LLMResponse([TextBlock(text)], "end_turn",
                                    raw_content=[{"type": "text", "text": text}])
             if (pending == "claude" or text_mode) and item["type"] == "function_call":
@@ -930,6 +948,9 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
                 server.shutdown()
                 thread.join()
                 log.close()
+    if pending == "active":
+        assert next(coordinator)["call_id"] == "last-review"
+        next(coordinator)
     assert next(coordinator, None) is next(executor, None) is None
     assert orchestrator.tree.get_node("1.1").score == 0.75
     assert git(setup, "show", f"trunk:{POLICY}") == "1"
@@ -938,13 +959,24 @@ def test_native_stop_recovery_through_audit(tmp_path, setup, monkeypatch, budget
     rows = list(map(json.loads, (session / "events.jsonl").read_text().splitlines()))
     if pending:
         from campaigns.jtr.audit import check_stop
-        assert orchestrator.tree.get_node("1.2").score == 0.80
+        assert orchestrator.tree.get_node("1.2").score == (None if pending == "active" else 0.80)
         leaf = orchestrator.tree.get_node("1.3")
         assert leaf.status == "pending" and leaf.score is None
         assert not any(e["type"] == "idea.pruned" for e in rows)
         if text_mode:
             assert not any(e["type"] == "guard.finish" for e in rows)
             history = list(map(json.loads, (session / ".coordinator/messages.jsonl").read_text().splitlines()))
+            if timed:
+                assert orchestrator.tree.meta["stop_protocol"] == "time-v1"
+                assert [e["data"]["nudge"] for e in rows if e["type"] == "agent.continue"] == [1, 1]
+                tree = json.loads((session / ".coordinator/idea_tree.json").read_text())
+                baseline, = [e["data"] for e in rows if e["type"] == "guard.baseline"]
+                assert baseline["search_seconds"] == 45360
+                clock, = [e["data"] for e in rows if e["type"] == "guard.budget" and e["data"]["scope"] == "coordinator"]
+                clock["charged_seconds"] = 45359
+                with pytest.raises(ValueError, match="Invalid search clock"):
+                    check_stop(rows, baseline, tree, session / ".coordinator/messages.jsonl")
+                return
             if fixed:
                 assert orchestrator.tree.meta["stop_protocol"] == "text-cycles-v1"
                 assert [e["data"]["nudge"] for e in rows if e["type"] == "agent.continue"] == [1, 1]

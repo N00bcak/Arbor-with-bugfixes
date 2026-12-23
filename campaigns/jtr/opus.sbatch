@@ -79,7 +79,12 @@ export CLI="$(readlink -f "$HOME/.local/bin/claude")"
 export PATH="$HOME/.local/bin:$PATH"
 test -x "$CLI"
 test "$(stat -c %a "$CLAUDE_CONFIG_DIR")" = 700
-export JTR_MODEL=claude-opus-5-5 JTR_EFFORT=high
+export JTR_TIME_ONLY="${JTR_TIME_ONLY:-0}"
+case "$JTR_TIME_ONLY" in
+  0) export JTR_MODEL=claude-opus-5-5 JTR_EFFORT=high ;;
+  1) export JTR_MODEL=claude-opus-5-6 JTR_EFFORT=medium ;;
+  *) exit 1 ;;
+esac
 export DISABLE_AUTOUPDATER=1
 EFFECTIVE="$ROOT/logs/config_${SLURM_JOB_ID}.yaml"
 "$ARBOR_PY" - "$CAMPAIGN/config.yaml" "$EFFECTIVE" <<'PROFILE'
@@ -95,6 +100,11 @@ mode = os.getenv("JTR_FIXED_CYCLES", "0")
 if mode not in ("0", "1"):
     raise ValueError("Expected JTR_FIXED_CYCLES=0 or 1")
 fixed = mode == "1"
+timed = os.environ["JTR_TIME_ONLY"] == "1"
+if timed:
+    if fixed:
+        raise ValueError("Conflicting stop modes")
+    settings.update(jtr_time_only=True, max_cycles=0)
 settings.update(jtr_fixed_cycles=fixed, jtr_role_prompts=True, jtr_executor_budget_hints=False, jtr_text_completion=True)
 with open(sys.argv[2], "x") as output:
     yaml.safe_dump(settings, output, sort_keys=False)
@@ -106,12 +116,14 @@ prompt = build_coordinator_system_prompt(config)
 if not (config.jtr_guardrails and config.jtr_role_prompts and config.jtr_text_completion
         and config.jtr_exclude_failed_waits and not config.jtr_executor_budget_hints
         and "FinishResearch" not in prompt and "After at least one experiment" not in prompt
-        and config.jtr_fixed_cycles == fixed and config.max_cycles == 20
-        and ("Diminishing returns across recent experiments" in prompt) == (not fixed)
+        and config.jtr_fixed_cycles == fixed and config.max_cycles == (0 if timed else 20)
+        and config.jtr_time_only == timed and config.time_budget == 50400
+        and (not timed or ('Every response must call a tool' in prompt and 'stop when done' not in prompt and 'When to Stop' not in prompt))
+        and ("Diminishing returns across recent experiments" in prompt) == (not fixed and not timed)
         and ("Continue until Arbor counts 20 cycles" in prompt) == fixed
-        and config.executor_timeout == 172800 and config.max_retries == 3 and config.convergence.stop_after is None and effort == "high"):
+        and config.executor_timeout == 172800 and config.max_retries == 3 and config.convergence.stop_after is None and effort == ("medium" if timed else "high")):
     raise RuntimeError("Unexpected Opus trial settings")
-print("Checked guarded text completion and effort high", flush=True)
+print("Checked guarded profile", model, effort, "time_only", timed, flush=True)
 PROFILE
 python3 "$CAMPAIGN/landlock_exec.py" \
   --ro /usr --ro /lib --ro /lib64 --ro /bin --ro /sbin --ro /etc --ro /proc --ro /sys \
@@ -133,7 +145,7 @@ status=json.loads(r.stdout)
 if not status.get("loggedIn") or status.get("authMethod")!="claude.ai":
     raise SystemExit("Claude subscription login required")
 print("Claude subscription login present",flush=True)
-session=ClaudeSession(model=os.environ["JTR_MODEL"], effort="high", system="Use the Ready tool once. After its result respond READY.", tools=[dict(name="Ready",description="Check readiness",input_schema={"type":"object","properties":{}})],timeout=90)
+session=ClaudeSession(model=os.environ["JTR_MODEL"], effort=os.environ["JTR_EFFORT"], system="Use the Ready tool once. After its result respond READY.", tools=[dict(name="Ready",description="Check readiness",input_schema={"type":"object","properties":{}})],timeout=90)
 try:
     first=session.send("Check readiness with Ready now.")
     if len(first.calls)!=1 or first.calls[0].name!="Ready": raise RuntimeError("Missing Ready tool")
@@ -141,7 +153,7 @@ try:
     final=session.wait()
     if final.text.strip()!="READY" or final.calls: raise RuntimeError("Readiness answer failed")
     if not any(e.get("type")=="assistant" and e["message"].get("model")==os.environ["JTR_MODEL"] for e in map(json.loads,(l for l in session.lines if l.startswith("{")))): raise RuntimeError("Wrong Claude model")
-    print("Native preflight OK claude-opus-5-5 high",flush=True)
+    print("Native preflight OK", os.environ["JTR_MODEL"], os.environ["JTR_EFFORT"],flush=True)
 finally:
     session.dispose()
 CHECK

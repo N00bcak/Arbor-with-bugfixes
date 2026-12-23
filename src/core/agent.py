@@ -299,7 +299,12 @@ class Agent:
         if completion and (completion not in self.tools or self.config.yield_on_text):
             raise ValueError("An autonomous completion tool must be registered")
 
+        from .research_time import research_limit_reached
+
         for turn in range(1, self.config.max_turns + 1):
+            if research_limit_reached():
+                self.stop_reason = "research_limit"
+                return "Research time budget reached."
             self.total_turns = turn
 
             # 0. Drain any user messages queued by an outer UI (e.g. the
@@ -347,6 +352,9 @@ class Agent:
                 except Exception:
                     pass
 
+            if research_limit_reached():
+                self.stop_reason = "research_limit"
+                return "Research time budget reached."
             # 2. Call LLM (heartbeat keeps observers alive during a long call)
             _print_status(f"Turn {turn}: calling {self.provider.model}...")
             t0 = time.monotonic()
@@ -387,6 +395,9 @@ class Agent:
                     model=self.provider.model,
                 )
 
+            if research_limit_reached():
+                self.stop_reason = "research_limit"
+                return "Research time budget reached."
             # 3. Keep only non-empty assistant turns. Claude can legitimately
             # return content=[] with end_turn after tool results; replaying it
             # before a later user turn would make the next request invalid.
@@ -589,6 +600,9 @@ class Agent:
                 "role": "user",
                 "content": [r.to_content_block() for r in results],
             })
+            if research_limit_reached():
+                self.stop_reason = "research_limit"
+                return "Research time budget reached."
             result_by_id = {result.tool_use_id: result for result in results}
             if completion and tool_calls[0].name == completion:
                 result = result_by_id[tool_calls[0].id]

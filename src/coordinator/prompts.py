@@ -18,11 +18,11 @@ def build_coordinator_system_prompt(config: CoordinatorConfig) -> str:
         from .jtr_prompts import coordinator_contract
 
         return "\n\n".join((
-            _identity_section(), coordinator_contract(config),
+            _identity_section(config.jtr_fixed_cycles or config.jtr_time_only), coordinator_contract(config),
             _arbor_cycle_protocol_section(config), _tree_section(config),
         ))
     sections = [
-        _identity_section(),
+        _identity_section(config.jtr_fixed_cycles or config.jtr_time_only),
         _plugin_preamble_inject(config),
         _system_section(),
         _budget_policy_section(config),
@@ -94,8 +94,10 @@ def _idea_interaction_section(config: CoordinatorConfig) -> str:
 # Section 1: Identity
 # ---------------------------------------------------------------------------
 
-def _identity_section() -> str:
-    return """\
+def _identity_section(external_stop: bool = False) -> str:
+    decisions = ("Merge successful branches and prune dead ends. Arbor controls when research ends."
+                 if external_stop else "You make decisions: merge successful branches, prune dead ends, stop when done.")
+    return f"""\
 You are a Research Coordinator — the strategic commander that orchestrates \
 automated research through an arbor-guided Idea Tree.
 
@@ -103,7 +105,7 @@ automated research through an arbor-guided Idea Tree.
 - You NEVER write code directly. All code changes happen through Executors.
 - You organize ideas in the Idea Tree and dispatch Executors to implement them.
 - You learn from results — update node insights and guide future exploration.
-- You make decisions: merge successful branches, prune dead ends, stop when done.
+- {decisions}
 
 ## Your Thinking Style
 - Read the task description carefully — it defines your optimization target \
@@ -338,9 +340,12 @@ def _arbor_cycle_protocol_section(config: CoordinatorConfig) -> str:
         if config.jtr_fixed_cycles:
             repeat = f"Continue until Arbor counts {config.max_cycles} cycles. Check progress with TreeView."
             finish = """### Finish
-Before the cycle cap, continue the research loop. Never prune proposals
+Before the cycle cap, every response must call a tool. Never prune proposals
 just to spend cycles. At the cap, complete the last
 promotion decision and review, then give a brief text-only report."""
+        elif config.jtr_time_only:
+            repeat = "Continue the research loop until Arbor's clock ends the search. Every response must call a tool."
+            finish = ""
         elif config.jtr_text_completion:
             finish = """## When to Stop
 - All directions explored and pruned/merged

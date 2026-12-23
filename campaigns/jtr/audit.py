@@ -54,14 +54,14 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
     if protocol is None:
         require(not finish and not stop, "Unversioned stop")
         return  # Pre-protocol sessions have no evidence of explicit completion.
-    if protocol in ("text-v1", "text-cycles-v1"):
+    if protocol in ("text-v1", "text-cycles-v1", "time-v1"):
         if protocol == "text-cycles-v1":
             require(_completed_cycles(tree) == baseline["cycle_limit"] > 0,
                     "Text stop disagrees with cycle limit")
         require(not finish and len(stop) == 1, "Invalid text stop events")
         s = stop[0]
         outcome = events[s]["data"]
-        require(outcome["exit_reason"] == "ok" and outcome["reason"] == "text_end"
+        require(outcome["exit_reason"] == "ok" and outcome["reason"] == ("research_limit" if protocol == "time-v1" else "text_end")
                 and outcome["turns"] == events[-1]["data"]["turns"]
                 and any(e["type"] == "guard.tip" for e in events[:s])
                 and not any(e["type"] in ("executor.start", "guard.start", "guard.promotion",
@@ -70,6 +70,17 @@ def check_stop(events: list[dict], baseline: dict, tree: dict, transcript: Path)
                 and any(e["type"] == "guard.final" for e in events[s:])
                 and all(n["status"] != "running" for n in tree["nodes"].values()),
                 "Inconsistent text stop")
+        if protocol == "time-v1":
+            clocks = [(i, e["data"]) for i, e in enumerate(events)
+                      if e["type"] == "guard.budget" and e["data"]["scope"] == "coordinator"]
+            require(len(clocks) == 1 and clocks[0][0] < s, "Missing or duplicate search clock")
+            clock = clocks[0][1]
+            require(baseline["cycle_limit"] == 0 and clock["cutoff"] == "research_limit"
+                    and clock["charged_seconds"] >= clock["limit_seconds"] == baseline["search_seconds"] > 0
+                    and 0 <= clock["excluded_seconds"] <= clock["elapsed_seconds"]
+                    and abs(clock["elapsed_seconds"] - clock["excluded_seconds"] - clock["charged_seconds"]) < 1e-6,
+                    "Invalid search clock")
+            return
         with transcript.open(encoding="utf-8") as stream:
             tail = deque(map(json.loads, stream), maxlen=1)
         require(bool(tail) and tail[0]["role"] == "assistant"

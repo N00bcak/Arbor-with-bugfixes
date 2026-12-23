@@ -86,6 +86,10 @@ class Campaign:
         self.stop_protocol = "text-v1" if self.text_completion else "explicit-v2"
         if self.fixed_cycles:
             self.stop_protocol = "text-cycles-v1"
+        self.time_only = config.jtr_time_only
+        if self.time_only:
+            self.stop_protocol = "time-v1"
+            self.search_seconds = int(config.time_budget * (1 - config.budget_policy.normalized_finalization_fraction()))
         self.cycle_limit = config.max_cycles
         self.role_prompts = config.jtr_role_prompts
         self.executor_budget_hints = config.jtr_executor_budget_hints
@@ -96,6 +100,8 @@ class Campaign:
         from .tools.executor_run import _completed_cycles
 
         used = _completed_cycles(self.tree)
+        if self.time_only:
+            return used, "Arbor's clock is still active. Continue the research loop with a tool call."
         if (used >= self.cycle_limit or self.broken or self.live
                 or self.tree.get_nodes_by_status("running")):
             return None  # The orchestrator independently checks terminal validity.
@@ -292,6 +298,7 @@ class Campaign:
             "baseline",
             stop_protocol=self.stop_protocol,
             cycle_limit=self.cycle_limit,
+            **({'search_seconds': self.search_seconds} if self.time_only else {}),
             role_prompts=self.role_prompts,
             executor_budget_hints=self.executor_budget_hints,
             compact_skills=os.getenv("JTR_COMPACT_SKILLS") == "1",

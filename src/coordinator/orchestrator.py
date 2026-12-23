@@ -277,6 +277,14 @@ class CoordinatorOrchestrator:
     async def run(self) -> str:
         """Run the coordinator."""
         from ..events.types import SESSION_START, SESSION_END
+        if self.config.jtr_time_only and not (
+            self.config.jtr_guardrails and self.config.jtr_role_prompts
+            and self.config.jtr_text_completion and self.config.jtr_exclude_failed_waits
+            and self.config.provider == "claude-native" and self.config.max_cycles == 0
+            and not self.config.jtr_fixed_cycles and (self.config.time_budget or 0) > 0
+            and self.config.convergence.stop_after is None
+        ):
+            raise ValueError("jtr_time_only requires guarded native clock, no convergence stop and max_cycles=0")
         if self.config.jtr_fixed_cycles and not (
             self.config.jtr_guardrails and self.config.jtr_text_completion
             and self.config.provider == "claude-native" and self.config.max_cycles > 0
@@ -390,6 +398,7 @@ class CoordinatorOrchestrator:
                 if socket and self.config.jtr_exclude_failed_waits:
                     result = await research_run(
                         agent.run, prompt, cutoff, budget - cutoff, self.tree.guard.event,
+                        cooperative=self.config.jtr_time_only,
                     )
                 else:
                     result = await asyncio.wait_for(agent.run(prompt), timeout=cutoff)
@@ -411,12 +420,13 @@ class CoordinatorOrchestrator:
         if socket:
             guard = self.tree.guard
             if guard.text_completion:
-                complete = (agent.stop_reason == "finished" and bool(result.strip())
+                expected = "research_limit" if guard.time_only else "finished"
+                complete = (agent.stop_reason == expected and bool(result.strip())
                             and bool(guard.tips) and not guard.broken and not guard.live
                             and (not guard.fixed_cycles or _completed_cycles(self.tree) == guard.cycle_limit)
                             and not self.tree.get_nodes_by_status("running"))
                 if complete:
-                    guard.stop_reason = "text_end"
+                    guard.stop_reason = "research_limit" if guard.time_only else "text_end"
             else:
                 complete = agent.stop_reason == "finalized" and guard.stop_reason
             if not emergency_timeout and not complete:
@@ -680,7 +690,7 @@ class CoordinatorOrchestrator:
             completion_tool=("FinishResearch" if self.config.jtr_guardrails
                              and not self.config.jtr_text_completion else None),
             require_complete_response=self.config.jtr_guardrails,
-            text_continuation=(self.tree.guard.cycle_continuation if self.config.jtr_fixed_cycles else None),
+            text_continuation=(self.tree.guard.cycle_continuation if self.config.jtr_fixed_cycles or self.config.jtr_time_only else None),
             auto_git=False,
             verbose=self.config.verbose,
             workspace_dir=self.config.workspace_dir,

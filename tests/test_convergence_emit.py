@@ -98,16 +98,22 @@ def test_jtr_keeps_plateau_feedback_without_stop(tmp_path):
     tree = _tree_with_bus(trunk_score=10.0)
     detector = ConvergenceDetector(tree, cfg.convergence)
     ordinary = ConvergenceDetector(tree, ConvergenceConfig())
+    fixed = ConvergenceDetector(tree, ConvergenceConfig(), external_stop=True)
     for i in range(1, 21):
         tree.add_node(Node(id=str(i), parent_id="ROOT", depth=1, status="done", score=9.0))
         signal = detector.on_experiment_complete(str(i))
         native = ordinary.on_experiment_complete(str(i))
+        enforced = fixed.on_experiment_complete(str(i))
         if i < 4:
             assert signal is None
             continue
         assert signal.consecutive_non_improving == i
         assert signal.level == ("warn" if i == 4 else "paradigm_shift")
         assert native.level == ("stop" if i >= 8 else signal.level)
+        assert enforced.level == signal.level
+        assert "finaliz" not in fixed.format_intervention(enforced).lower()
+        if signal.level == "paradigm_shift":
+            assert "proceed to finalization" in detector.format_intervention(signal)
         result = _react_convergence(detector, tree, cfg, "RESULT", signal)
         assert "STOP RECOMMENDED" not in result
         assert "CONVERGENCE" in result

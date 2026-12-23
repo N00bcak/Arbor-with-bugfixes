@@ -438,6 +438,7 @@ class CoordinatorConfig(ProxyModel):
     jtr_exclude_failed_waits: bool = False
     jtr_guardrails: bool = False  # requires the private JTR judge and fresh trunk
     jtr_text_completion: bool = False  # upstream text completion for native Claude trials
+    jtr_time_only: bool = False  # search clock owns normal completion, no cycle cap
     jtr_fixed_cycles: bool = False  # require cycle exhaustion for normal text completion
     jtr_role_prompts: bool = False  # opt-in capability-aligned wording for JTR only
     jtr_executor_budget_hints: bool = False  # show remaining turns and available research time

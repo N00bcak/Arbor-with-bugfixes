@@ -243,7 +243,9 @@ class Restricted(Tool):
                 used = _completed_cycles(run.tree)
                 remaining = max(0, run.cycle_limit - used)
                 result = (
-                    f"Cycles used: {used}/{run.cycle_limit}. Remaining: {remaining}. "
+                    (f"Cycles used: {used}. No cycle cap. " if run.time_only else
+                     f"Cycles used: {used}/{run.cycle_limit}. Remaining: {remaining}. ")
+                    +
                     "Total nodes include ROOT and pending nodes, which consume no cycles.\n"
                     + result
                 )

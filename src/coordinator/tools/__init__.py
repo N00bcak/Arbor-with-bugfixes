@@ -46,7 +46,7 @@ def get_coordinator_tools(
     if config.plugin and config.plugin.convergence:
         conv_config = ConvergenceConfig.from_dict(config.plugin.convergence)
     if conv_config.enabled:
-        convergence_detector = ConvergenceDetector(tree, conv_config)
+        convergence_detector = ConvergenceDetector(tree, conv_config, external_stop=config.jtr_fixed_cycles or config.jtr_time_only)
 
     skill_registry = (
         build_default_registry(cwd, disabled=set(config.disabled_skills))

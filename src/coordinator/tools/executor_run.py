@@ -888,7 +888,7 @@ class RunExecutorTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         done = _completed_cycles(self._tree)
         cap = self._config.max_cycles
-        if done >= cap:
+        if not self._config.jtr_time_only and done >= cap:
             return (
                 f"HARD LIMIT REACHED: {done}/{cap} cycles already consumed "
                 f"(counting done/merged/pruned/failed/needs_retry). RunExecutor is disabled. "
@@ -993,7 +993,7 @@ class ResumeExecutorTool(RunExecutorTool):
             )
         done = _completed_cycles(self._tree)
         cap = self._config.max_cycles
-        if done >= cap:
+        if not self._config.jtr_time_only and done >= cap:
             return (
                 f"HARD LIMIT REACHED: {done}/{cap} cycles already consumed. "
                 f"ResumeExecutor is disabled. Finalize now."
@@ -1103,7 +1103,7 @@ class RunExecutorParallelTool(Tool):
         # ── Hard cycle cap ─────────────────────────────────────────
         done = _completed_cycles(self._tree)
         cap = self._config.max_cycles
-        remaining = cap - done
+        remaining = len(tasks) if self._config.jtr_time_only else cap - done
         if remaining <= 0:
             return (
                 f"HARD LIMIT REACHED: {done}/{cap} cycles already consumed "
